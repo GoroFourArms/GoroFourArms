@@ -1,0 +1,11 @@
+{
+    "tabWidth": 4,
+    "useTabs": false,
+    "singleQuote": false,
+    "semi": true,
+    "trailingComma": "none",
+    "printWidth": 120,
+    "embeddedLanguageFormatting": "auto",
+    "bracketSpacing": true,
+    "htmlWhitespaceSensitivity": "ignore"
+}
