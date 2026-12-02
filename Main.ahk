@@ -262,11 +262,11 @@ F18::SoundSetVolume(100)
 
 ^+s:: {
     PlayWinSound("click")
-    
+
     old := A_Clipboard
     A_Clipboard := ""
     Send("^c")
-    
+
     if !ClipWait(1) {
         A_Clipboard := old
         PlayWinSound("warn")
@@ -275,49 +275,33 @@ F18::SoundSetVolume(100)
     }
 
     fullText := A_Clipboard
+    A_Clipboard := old
 
-    inputResult := InputBox("Enter the number of parts to divide the text into:", "Text Splitter", "w250 h130", "4")
-    if (inputResult.Result = "Cancel" || inputResult.Value = "") {
-        A_Clipboard := old
-        return
-    }
-
-    partsCount := Integer(inputResult.Value)
-    if (partsCount < 1) {
-        A_Clipboard := old
-        return
-    }
+    maxChars := 50000
+    totalChars := StrLen(fullText)
+    partsCount := Ceil(totalChars / maxChars)
 
     arrLines := StrSplit(fullText, "`n", "`r")
-    totalLines := arrLines.Length
-    
-    if (partsCount > totalLines)
-        partsCount := totalLines
 
-    linesPerPart := Ceil(totalLines / partsCount)
-    
     global splitGui := Gui("+AlwaysOnTop", "Text Splitter Panel")
     splitGui.SetFont("s10", "Segoe UI")
     splitGui.Add("Text", "w300", "Click a button to copy that part:")
 
-    Loop partsCount {
-        startIndex := ((A_Index - 1) * linesPerPart) + 1
-        if (startIndex > totalLines)
-            break
+    startPos := 1
 
-        endIndex := Min(startIndex + linesPerPart - 1, totalLines)
-        
-        chunkText := ""
-        Loop (endIndex - startIndex + 1) {
-            chunkText .= arrLines[startIndex + A_Index - 1] . "`r`n"
-        }
-        chunkText := RTrim(chunkText, "`r`n")
+    Loop partsCount {
+        remainingChars := totalChars - startPos + 1
+        remainingParts := partsCount - A_Index + 1
+        chunkSize := Min(maxChars, Ceil(remainingChars / remainingParts))
+
+        chunkText := SubStr(fullText, startPos, chunkSize)
+        startPos += chunkSize
 
         preview := StrReplace(SubStr(chunkText, 1, 25), "`n", " ")
         if (StrLen(chunkText) > 25)
             preview .= "..."
 
-        btn := splitGui.Add("Button", "w300 y+5", "Part " A_Index ": " preview)
+        btn := splitGui.Add("Button", "w300 y+5", "Part " A_Index " (" StrLen(chunkText) " chars): " preview)
         btn.OnEvent("Click", CopyPart.Bind(chunkText, A_Index))
     }
 
