@@ -277,7 +277,7 @@ F18::SoundSetVolume(100)
     fullText := A_Clipboard
     A_Clipboard := old
 
-    maxChars := 50000
+    maxChars := 40000
     totalChars := StrLen(fullText)
     partsCount := Ceil(totalChars / maxChars)
 

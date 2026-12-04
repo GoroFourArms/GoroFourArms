@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NU Next Chapter+
 // @namespace    http://violentmonkey.github.io/
-// @version      32.48
+// @version      32.50
 // @match        https://www.novelupdates.com/reading-list/*
 // @grant        none
 // ==/UserScript==
@@ -25,8 +25,10 @@
         return;
     }
 
-    const CACHE_KEY = "nu_next_chp_cached_by_series_v32_48";
+    const CACHE_KEY = "nu_next_chp_cached_by_series_v32_50";
     const LEGACY_CACHE_KEYS = [
+        "nu_next_chp_cached_by_series_v32_49",
+        "nu_next_chp_cached_by_series_v32_48",
         "nu_next_chp_cached_by_series_v32_47",
         "nu_next_chp_cached_by_series_v32_46",
         "nu_next_chp_cached_by_series_v32_45"
@@ -118,30 +120,33 @@
     }
 
     function loadCache() {
-        const keysToTry = [CACHE_KEY, ...LEGACY_CACHE_KEYS];
-        for (const keyName of keysToTry) {
-            for (const storageName of ["sessionStorage", "localStorage"]) {
-                try {
-                    const store = window[storageName];
-                    const raw = store && store.getItem(keyName);
-                    if (!raw) continue;
+        for (const storageName of ["sessionStorage", "localStorage"]) {
+            try {
+                const store = window[storageName];
+                if (!store) continue;
 
-                    const parsed = JSON.parse(raw);
-                    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-
-                    Object.entries(parsed).forEach(([key, entry]) => {
-                        if (entry && typeof entry === "object" && entry.text && entry.href && !memoryCache.has(key)) {
-                            touchMemoryCacheEntry(key, {
-                                text: String(entry.text),
-                                href: normalizeFetchUrl(String(entry.href)),
-                                onmousedown: entry.onmousedown ? String(entry.onmousedown) : "",
-                                rid: entry.rid ? String(entry.rid) : ""
-                            });
-                        }
-                    });
-                } catch (err) {
-                    // Storage can be unavailable or blocked; continue with other sources.
+                for (const keyName of LEGACY_CACHE_KEYS) {
+                    store.removeItem(keyName);
                 }
+
+                const raw = store.getItem(CACHE_KEY);
+                if (!raw) continue;
+
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+
+                Object.entries(parsed).forEach(([key, entry]) => {
+                    if (entry && typeof entry === "object" && entry.text && entry.href && !memoryCache.has(key)) {
+                        touchMemoryCacheEntry(key, {
+                            text: String(entry.text),
+                            href: normalizeFetchUrl(String(entry.href)),
+                            onmousedown: entry.onmousedown ? String(entry.onmousedown) : "",
+                            rid: entry.rid ? String(entry.rid) : ""
+                        });
+                    }
+                });
+            } catch (err) {
+                // Storage can be unavailable or blocked; continue with other sources.
             }
         }
     }
@@ -201,12 +206,27 @@
         return shortened.replace(/\x01(\d+)\x01/g, (_, idx) => tokens[Number(idx)] || "");
     }
 
+    function formatDotRange(startRaw, endRaw) {
+        const startNum = Number(startRaw);
+        const endClean = String(endRaw).replace(/^0+(?=\d)/, "") || "0";
+        if (String(endRaw).length < String(startRaw).length) {
+            const placeValue = 10 ** String(endRaw).length;
+            let candidate = Math.floor(startNum / placeValue) * placeValue + Number(endRaw);
+            if (candidate < startNum) {
+                candidate += placeValue;
+            }
+            const diffSuffix = String(candidate).slice(String(startNum).length - String(endRaw).length);
+            return `${startNum}.${diffSuffix || endClean}`;
+        }
+        return `${startNum}.${endClean}`;
+    }
+
     function abbreviateChapterText(text) {
         if (!text) return "";
         const cleaned = text.trim().toLowerCase().replace(/\s+/g, " ");
 
         if (/^(?:v\d+\s*)?prologue$/i.test(cleaned)) {
-            return "000";
+            return "0";
         }
 
         const sideNumMatch = cleaned.match(
@@ -216,42 +236,52 @@
             return `s${Number(sideNumMatch[1])}`;
         }
 
-        const volChpPartMatch = cleaned.match(/^v\s*(\d+)\s*c?\s*(\d+)\s*(?:part\s*|\.)\s*(\d+)$/i);
+        const volChpPartMatch = cleaned.match(
+            /^v\s*(\d+)\s*c?\s*(\d+)\s*(?:part\s*|\.)\s*(\d+)(?:\s*(?:[-–—+]|\bwith\b|\band\b)?\s*epilogue)?$/i
+        );
         if (volChpPartMatch) {
             const vol = Number(volChpPartMatch[1]);
-            const chp = padChapter3(volChpPartMatch[2]);
+            const chp = Number(volChpPartMatch[2]);
             const part = Number(volChpPartMatch[3]);
-            return `${vol}${chp}.${part}`;
+            const hasEpilogue = /\bepilogue\b/i.test(cleaned);
+            return hasEpilogue ? `${vol}.${chp}.${part}.~` : `${vol}.${chp}.${part}`;
         }
 
-        const volChpMatch = cleaned.match(/^v\s*(\d+)\s*c?\s*(\d+)$/i);
+        const volChpMatch = cleaned.match(/^v\s*(\d+)\s*c?\s*(\d+)(?:\s*(?:[-–—+]|\bwith\b|\band\b)?\s*epilogue)?$/i);
         if (volChpMatch) {
             const vol = Number(volChpMatch[1]);
-            const chp = padChapter3(volChpMatch[2]);
-            return `${vol}${chp}`;
+            const chp = Number(volChpMatch[2]);
+            const hasEpilogue = /\bepilogue\b/i.test(cleaned);
+            return hasEpilogue ? `${vol}.${chp}.~` : `${vol}.${chp}`;
         }
 
-        const chpPartMatch = cleaned.match(/^(?:chapter|chp|c)?\s*(\d+)\s*(?:part\s*|\.)\s*(\d+)$/i);
+        const chpPartMatch = cleaned.match(
+            /^(?:chapter|chp|c)?\s*(\d+)\s*(?:part\s*|\.)\s*(\d+)(?:\s*(?:[-–—+]|\bwith\b|\band\b)?\s*epilogue)?$/i
+        );
         if (chpPartMatch) {
-            const chp = padChapter3(chpPartMatch[1]);
+            const chp = Number(chpPartMatch[1]);
             const part = Number(chpPartMatch[2]);
-            return `${chp}.${part}`;
+            const hasEpilogue = /\bepilogue\b/i.test(cleaned);
+            return hasEpilogue ? `${chp}.${part}.~` : `${chp}.${part}`;
         }
 
         const rangeMatch = cleaned.match(/^(?:chapter|chp|c)?\s*(\d+)\s*[-–—]\s*(?:chapter|chp|c)?\s*(\d+)$/i);
         if (rangeMatch) {
-            const startChp = padChapter3(rangeMatch[1]);
-            return compressRange(startChp, rangeMatch[2]);
+            return formatDotRange(rangeMatch[1], rangeMatch[2]);
         }
 
-        const chpOnlyMatch = cleaned.match(/^(?:chapter|chp|c)\s*(\d+)$/i);
+        const chpOnlyMatch = cleaned.match(
+            /^(?:chapter|chp|c)\s*(\d+)(?:\s*(?:[-–—+]|\bwith\b|\band\b)?\s*epilogue)?$/i
+        );
         if (chpOnlyMatch) {
-            return padChapter3(chpOnlyMatch[1]);
+            const chp = Number(chpOnlyMatch[1]);
+            const hasEpilogue = /\bepilogue\b/i.test(cleaned);
+            return hasEpilogue ? `${chp}.~` : `${chp}`;
         }
 
         const bareNumMatch = cleaned.match(/^(\d+)$/);
         if (bareNumMatch) {
-            return padChapter3(bareNumMatch[1]);
+            return `${Number(bareNumMatch[1])}`;
         }
 
         const protectedReplacements = [];
@@ -262,18 +292,18 @@
         }
 
         let result = cleaned
-            .replace(/\bprologue\b/gi, () => stash("000"))
+            .replace(/\bprologue\b/gi, () => stash("0"))
+            .replace(/\bepilogue\b/gi, () => stash("~"))
             .replace(/\b(?:bonus\s*)?(?:side\s*story|side|extra|short\s*story|ss)\b/gi, () => stash("s"))
-            .replace(/\bepilogue\b/gi, () => stash("ep"))
             .replace(/\binterlude\b/gi, () => stash("in"))
             .replace(/\billus(?:trations?)?\b/gi, () => stash("il"))
             .replace(/\bafter(?:word)?\b/gi, () => stash("a"))
             .replace(/\bpart\s*(\d+)/gi, (_, p) => stash(`.${Number(p)}`))
             .replace(/\bpart\b/gi, () => stash("."));
 
-        result = result.replace(/\bv\s*(\d+)\s*c?\s*(\d+)/gi, (_, v, c) => stash(`${Number(v)}${padChapter3(c)}`));
-        result = result.replace(/\b(?:chapter|chp|c)\s*(\d+)/gi, (_, c) => stash(padChapter3(c)));
-        result = result.replace(/\b(\d+)\s*[-–—]\s*(\d+)\b/g, (_, a, b) => stash(compressRange(padChapter3(a), b)));
+        result = result.replace(/\bv\s*(\d+)\s*c?\s*(\d+)/gi, (_, v, c) => stash(`${Number(v)}.${Number(c)}`));
+        result = result.replace(/\b(?:chapter|chp|c)\s*(\d+)/gi, (_, c) => stash(`${Number(c)}`));
+        result = result.replace(/\b(\d+)\s*[-–—]\s*(\d+)\b/g, (_, a, b) => stash(formatDotRange(a, b)));
 
         result = abbreviateUnreplacedLongWords(result);
         result = result.replace(/\x00(\d+)\x00/g, (_, idx) => protectedReplacements[Number(idx)] || "");
@@ -288,7 +318,7 @@
 
         const normalized = abbreviateChapterText(raw) || raw;
         const tokens = [];
-        const re = /(\d+)|([a-z]+)|([^0-9a-z\s]+)/g;
+        const re = /(\d+)|([a-z~]+)|([^0-9a-z~\s]+)/g;
         let match;
 
         while ((match = re.exec(normalized)) !== null) {
@@ -404,6 +434,13 @@
         return /\b(complete|completed|dropped)\b/i.test(status);
     }
 
+    function hasNextChapterIcon(row) {
+        if (!row) return false;
+        return Boolean(
+            row.querySelector('#bmicon, .bmicon, [id*="bmicon"], [class*="bmicon"], .updateread, a[href*="/read/"]')
+        );
+    }
+
     function getRawChapterCellText(container) {
         if (!container) return "";
         if (container.tagName === "INPUT") {
@@ -502,6 +539,32 @@
         return "";
     }
 
+    function isStandardNumericSequenceText(normalizedText) {
+        return /^\d+(?:\.(?:\d+|~))*$/.test(String(normalizedText || "").trim());
+    }
+
+    function isLikelyChapterAnchor(a, label, href, onmousedown) {
+        if (!a || !label || !href) return false;
+        if (/^(?:https?:)?\/\//i.test(label) || /\b[a-z0-9-]+\.[a-z]{2,}(?:\/|$)/i.test(label)) {
+            return false;
+        }
+        if (
+            /^(?:browser?|broser|acc|account|login|register|sign\s*(?:in|up)|home|profile|settings|privacy|terms|dmca|patreon|discord|report|close|cancel|edit|delete|next|prev|previous|more)$/i.test(
+                label
+            )
+        ) {
+            return false;
+        }
+        const hasChapterHrefOrRid =
+            /\/ext\.php\b|\/go\.php\b|\/rdr\b|\/read\b|[?&]rid=\d+/i.test(href) || /\b\d+\b/.test(onmousedown);
+        const hasChapterLabel =
+            /\d/.test(label) ||
+            /\b(?:prologue|epilogue|interlude|side\s*story|side|extra|short\s*story|ss|afterword|illustration|bonus|special|chp|chapter|vol|part)\b/i.test(
+                label
+            );
+        return hasChapterHrefOrRid || hasChapterLabel;
+    }
+
     function pickNextChapterFromFragment(htmlText, currentChapterText, baseUrl) {
         if (!htmlText) return null;
         const parser = new DOMParser();
@@ -512,7 +575,8 @@
         const currentSeq = currentChapterText ? currentChapterText.trim() : "";
         const candidates = [];
 
-        for (const a of anchors) {
+        for (let i = 0; i < anchors.length; i++) {
+            const a = anchors[i];
             const label = (a.textContent || "").replace(/\s+/g, " ").trim();
             const rawHref = (a.getAttribute("href") || "").trim();
             if (!label || !rawHref || rawHref === "#" || /^javascript:/i.test(rawHref)) {
@@ -523,26 +587,66 @@
             if (!href) continue;
 
             const onmousedown = extractOnmousedown(a);
+            if (!isLikelyChapterAnchor(a, label, href, onmousedown)) {
+                continue;
+            }
+
             const ridMatch = onmousedown.match(/['"](\d+)['"]/) || href.match(/[?&]rid=(\d+)/i);
             const rid = ridMatch ? ridMatch[1] : extractRidFromUrl(href);
+            const normalized = abbreviateChapterText(label) || label.toLowerCase();
 
             candidates.push({
                 text: label,
                 href,
                 onmousedown,
-                rid
+                rid,
+                normalized,
+                isNumericSeq: isStandardNumericSequenceText(normalized),
+                domIndex: candidates.length
             });
         }
 
         if (!candidates.length) return null;
 
-        if (currentSeq) {
-            const sorted = candidates.slice().sort((x, y) => compareChapterSequences(x.text, y.text));
-
-            return sorted.find((cand) => compareChapterSequences(cand.text, currentSeq) > 0) || null;
+        if (!currentSeq) {
+            return candidates[0];
         }
 
-        return candidates[0];
+        // If the link immediately following Status has an unusual/non-numeric label, pick it
+        const statusIdx = candidates.findIndex((cand) => compareChapterSequences(cand.text, currentSeq) === 0);
+        if (statusIdx !== -1 && statusIdx + 1 < candidates.length) {
+            const nextInDom = candidates[statusIdx + 1];
+            if (!nextInDom.isNumericSeq) {
+                return {
+                    text: nextInDom.text,
+                    href: nextInDom.href,
+                    onmousedown: nextInDom.onmousedown,
+                    rid: nextInDom.rid
+                };
+            }
+        }
+
+        // Otherwise find the smallest numeric chapter sequence strictly greater than Status
+        let best = null;
+        for (const cand of candidates) {
+            if (!cand.isNumericSeq) continue;
+            if (compareChapterSequences(cand.text, currentSeq) <= 0) continue;
+
+            if (!best || compareChapterSequences(cand.text, best.text) < 0) {
+                best = cand;
+            }
+        }
+
+        if (!best) {
+            return null;
+        }
+
+        return {
+            text: best.text,
+            href: best.href,
+            onmousedown: best.onmousedown,
+            rid: best.rid
+        };
     }
 
     // ---------------------------------------------------------------------
@@ -586,6 +690,9 @@
         white-space: nowrap;
         padding-left: 6px;
         padding-right: 6px;
+      }
+      #bmicon, .bmhide, .updateread {
+        vertical-align: middle;
       }
     `;
         (document.head || document.documentElement).appendChild(style);
@@ -652,12 +759,20 @@
 
         let colIndex = Array.from(headerRow.cells).findIndex((th) => th.classList.contains(NEXT_COL_CLASS));
         if (colIndex === -1) {
+            const latestIndex = Array.from(headerRow.cells).findIndex((th) =>
+                /\blatest\b/i.test((th.dataset.nuOrigHeader || th.textContent || "").trim())
+            );
             const th = document.createElement("th");
             th.className = `${NEXT_COL_CLASS} nu-col-compact`;
             th.dataset.nuOrigHeader = "Next Chp";
             th.textContent = "Next";
-            headerRow.appendChild(th);
-            colIndex = headerRow.cells.length - 1;
+            if (latestIndex !== -1 && latestIndex < headerRow.cells.length) {
+                headerRow.insertBefore(th, headerRow.cells[latestIndex]);
+                colIndex = latestIndex;
+            } else {
+                headerRow.appendChild(th);
+                colIndex = headerRow.cells.length - 1;
+            }
         }
 
         const chapterColIndices = new Set([colIndex]);
@@ -707,7 +822,11 @@
                 }
                 cell = document.createElement("td");
                 cell.className = `${NEXT_COL_CLASS} nu-col-compact`;
-                row.appendChild(cell);
+                if (colIndex < row.cells.length) {
+                    row.insertBefore(cell, row.cells[colIndex]);
+                } else {
+                    row.appendChild(cell);
+                }
             } else {
                 cell.classList.add(NEXT_COL_CLASS, "nu-col-compact");
             }
@@ -793,7 +912,7 @@
 
         const existingLink = cell.querySelector(`a.${NEXT_LINK_CLASS}`);
         if (!data || !data.text || !data.href) {
-            const placeholder = data && data.placeholder ? data.placeholder : "-";
+            const placeholder = data && data.placeholder ? data.placeholder : "";
             if (cell.textContent !== placeholder || existingLink) {
                 cell.textContent = placeholder;
             }
@@ -997,7 +1116,7 @@
                 if (key !== targetCacheKey) continue;
 
                 if (isCompletedStatus(row)) {
-                    renderNextChapterCell(row, colIndex, { placeholder: "-" });
+                    renderNextChapterCell(row, colIndex, { placeholder: "" });
                     updatedAny = true;
                     continue;
                 }
@@ -1040,7 +1159,12 @@
                 }
 
                 if (isCompletedStatus(row)) {
-                    renderNextChapterCell(row, colIndex, { placeholder: "-" });
+                    renderNextChapterCell(row, colIndex, { placeholder: "" });
+                    continue;
+                }
+
+                if (!hasNextChapterIcon(row)) {
+                    renderNextChapterCell(row, colIndex, { placeholder: "" });
                     continue;
                 }
 
