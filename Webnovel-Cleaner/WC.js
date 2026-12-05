@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.0.34
+// @version      1.0.35
 // @description  CPS scanner with FoxReplace rule matching.
 // @match        *://*/*
 // @downloadURL  https://github.com/GoroFourArms/GoroFourArms/raw/refs/heads/main/Webnovel-Cleaner/WC.js
@@ -177,7 +177,8 @@
         settings: loadSettings(),
         currentCandidates: [],
         accumulatedOccurrences: [],
-        accumulatedLowercaseEvidence: new Set(),
+        accumulatedLowercaseEvidence: new Map(),
+        lowercaseEvidenceScanKeys: new Set(),
         isScanning: false,
         foxReplaceDatabase: loadFoxReplaceDatabase(),
         pageMatchedFoxReplaceRules: [],
@@ -399,22 +400,35 @@
         return false;
     }
 
-    function collectLowercaseEvidence(text, evidenceSet = new Set()) {
+    function collectLowercaseEvidence(text, evidenceSet = new Map()) {
         const snapshot = String(text || "");
-        const lowerRegex = /\b[\p{Ll}][\p{L}\p{M}\p{N}'’-]*(?:\s+[\p{Ll}][\p{L}\p{M}\p{N}'’ -]*){0,2}\b/gu;
-        let match;
-        while ((match = lowerRegex.exec(snapshot)) !== null) {
-            const raw = match[0]
+        const words = [...snapshot.matchAll(/\b[\p{Ll}][\p{L}\p{M}\p{N}'’-]*\b/gu)];
+        const addEvidence = (value) => {
+            const cleaned = String(value || "")
                 .trim()
                 .replace(/[’‘]/g, "'")
                 .replace(/(?:'s|s')$/i, "");
-            if (!raw) continue;
-            evidenceSet.add(raw.toLowerCase());
-            for (const part of raw.split(/\s+/)) {
-                const cleaned = part.replace(/(?:'s|s')$/i, "");
-                if (cleaned) {
-                    evidenceSet.add(cleaned.toLowerCase());
-                }
+            if (!cleaned) return;
+            const key = cleaned.toLowerCase();
+            if (evidenceSet instanceof Map) {
+                evidenceSet.set(key, (evidenceSet.get(key) || 0) + 1);
+            } else if (evidenceSet instanceof Set) {
+                evidenceSet.add(key);
+            }
+        };
+
+        // Count lowercase words and contiguous two-/three-word phrases. This
+        // records phrases even when they are preceded by another lowercase word.
+        for (let i = 0; i < words.length; i++) {
+            addEvidence(words[i][0]);
+            let phrase = words[i][0];
+            for (let length = 2; length <= 3 && i + length <= words.length; length++) {
+                const previous = words[i + length - 2];
+                const next = words[i + length - 1];
+                const gap = snapshot.slice(previous.index + previous[0].length, next.index);
+                if (!/^\s+$/.test(gap)) break;
+                phrase += ` ${next[0]}`;
+                addEvidence(phrase);
             }
         }
         return evidenceSet;
@@ -470,12 +484,27 @@
         return occurrences;
     }
 
+    const scannedTextNodeIds = new WeakMap();
+    let nextScannedTextNodeId = 1;
+
+    function getScannedTextNodeId(node) {
+        if (!node || (typeof node !== "object" && typeof node !== "function")) return 0;
+        let nodeId = scannedTextNodeIds.get(node) || 0;
+        if (!nodeId) {
+            nodeId = nextScannedTextNodeId++;
+            scannedTextNodeIds.set(node, nodeId);
+        }
+        return nodeId;
+    }
+
     function getOccurrenceScanKey(occurrence) {
         const snapshot = String(occurrence && occurrence.textSnapshot ? occurrence.textSnapshot : "");
         const startPos = Number.isFinite(occurrence && occurrence.startPos) ? occurrence.startPos : 0;
         const endPos = Number.isFinite(occurrence && occurrence.endPos) ? occurrence.endPos : startPos;
         const phrase = String(occurrence && occurrence.phrase ? occurrence.phrase : "");
-        return `${snapshot.length}:${startPos}:${endPos}:${phrase}`;
+        const node = occurrence && occurrence.sourceNode;
+        const nodeId = getScannedTextNodeId(node);
+        return `${nodeId}:${snapshot.length}:${startPos}:${endPos}:${phrase}`;
     }
 
     function meaningfulTokens(phrase) {
@@ -528,42 +557,21 @@
         const tokens = candidate.normalizedTokens || [];
         if (!tokens.length) return false;
 
-        if (tokens.length === 1) {
-            const rawTok = String(tokens[0] || "");
-            const lowerTok = rawTok.toLowerCase();
-            if (/^[A-Z]{2,}$/.test(rawTok)) {
-                return false;
-            }
-            if (lowerTok.length <= 1) {
-                return true;
-            }
-            return Boolean(lowercaseEvidence && lowercaseEvidence.has(lowerTok));
-        }
-
-        const lowerPhrase = String(candidate.phrase || "")
+        const phrase = String(candidate.phrase || "")
             .trim()
             .toLowerCase();
-        if (lowerPhrase && lowercaseEvidence && lowercaseEvidence.has(lowerPhrase)) {
-            return true;
-        }
+        const capitalizedCount = (candidate.sourceOccurrences || []).length;
+        const lowercaseCount =
+            lowercaseEvidence instanceof Map
+                ? lowercaseEvidence.get(phrase) || 0
+                : lowercaseEvidence instanceof Set && lowercaseEvidence.has(phrase)
+                  ? 1
+                  : 0;
 
-        const contentTokens = tokens.filter((tok) => {
-            const clean = String(tok || "").trim();
-            if (!clean) return false;
-            return !/^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(clean);
-        });
-
-        if (contentTokens.length > 0) {
-            const allContentTokensPositional = contentTokens.every((tok) => {
-                if (/^[A-Z]{2,}$/.test(String(tok || ""))) return false;
-                const lower = String(tok || "").toLowerCase();
-                return Boolean(lowercaseEvidence && lowercaseEvidence.has(lower));
-            });
-            if (allContentTokensPositional) {
-                return true;
-            }
-        }
-        return false;
+        // A lowercase typo or isolated lowercase use must not erase a recurring name.
+        // Only treat sentence-initial capitalization as positional when the exact
+        // lowercase phrase occurs more often than the capitalized candidate.
+        return lowercaseCount > capitalizedCount;
     }
 
     function isSentenceStartOnlyCandidate(candidate, lowercaseEvidence) {
@@ -577,42 +585,8 @@
     }
 
     function applyEarlyRarityFilter(candidates) {
-        if (!candidates.length) return [];
-        const maxCount = candidates.reduce((max, cand) => Math.max(max, cand.phraseCount), 0);
-
-        const candidateTokenSets = candidates.map((cand) => {
-            const set = new Set();
-            for (const tok of cand.normalizedTokens || []) {
-                const lower = String(tok || "")
-                    .trim()
-                    .toLowerCase();
-                if (lower) set.add(lower);
-            }
-            return set;
-        });
-
-        return candidates.filter((cand, idx) => {
-            const count = cand.phraseCount;
-            const isRare = count < 2 || count < maxCount * 0.05;
-            if (!isRare) return true;
-
-            const ownTokens = candidateTokenSets[idx];
-            let hasMatchingToken = false;
-            for (let otherIdx = 0; otherIdx < candidates.length; otherIdx++) {
-                if (otherIdx === idx) continue;
-                const otherTokens = candidateTokenSets[otherIdx];
-                for (const tok of ownTokens) {
-                    if (otherTokens.has(tok)) {
-                        hasMatchingToken = true;
-                        break;
-                    }
-                }
-                if (hasMatchingToken) break;
-            }
-
-            const shouldRemove = isRare && !hasMatchingToken;
-            return !shouldRemove;
-        });
+        // Candidate discovery must retain rare and one-off proper names.
+        return Array.isArray(candidates) ? candidates : [];
     }
 
     function normalizeManualFilterEntry(value) {
@@ -634,7 +608,9 @@
         });
     }
 
-    function processCandidates(occurrences, lowercaseEvidence = new Set()) {
+    const STANDALONE_TITLE_PHRASES = new Set(["young master", "elder"]);
+
+    function processCandidates(occurrences, lowercaseEvidence = new Map()) {
         const phraseMap = new Map();
         for (const occ of occurrences) {
             const phrase = String(occ.phrase || "").trim();
@@ -645,6 +621,7 @@
             if (!tokens.length) continue;
             const displayPhrase = tokens.join(" ");
             if (!/[\p{Lu}]/u.test(displayPhrase)) continue;
+            if (STANDALONE_TITLE_PHRASES.has(normalizeNameIdentity(displayPhrase))) continue;
 
             const identityKey = normalizeNameIdentity(displayPhrase);
             if (!phraseMap.has(identityKey)) {
@@ -675,8 +652,9 @@
             (cand) => !isSentenceStartOnlyCandidate(cand, lowercaseEvidence)
         );
         const filteredByManualWords = filteredBySentenceStart.filter((cand) => !isManuallyFilteredCandidate(cand));
-        const counted = calculateCandidateCounts(filteredByManualWords);
-        return applyEarlyRarityFilter(counted);
+        // Keep one-off proper-name candidates; rarity is useful for sorting,
+        // but must not silently remove legitimate names from the discovery list.
+        return calculateCandidateCounts(filteredByManualWords);
     }
 
     function calculateCandidateCounts(candidates) {
@@ -749,8 +727,8 @@
         if (!cleaned) return "";
         if (cleaned.includes("-")) {
             const parts = cleaned.split("-").filter(Boolean);
-            const joined = parts.map((p) => buildToken(p, koreanMode)).join("[-\\s]?");
-            return parts.length > 1 ? `(?:${joined})` : joined;
+            const joined = parts.map((p) => buildToken(p, koreanMode)).join("[- ]?");
+            return joined;
         }
         if (koreanMode) {
             const variants = koreanSyllableVariants(cleaned);
@@ -779,7 +757,7 @@
             if (template === "Korean") {
                 if (tokens.length >= 2) {
                     const surname = buildToken(tokens[0], true);
-                    const givenName = tokens.slice(1).map(koreanTokenPattern).join("[-\\s]?");
+                    const givenName = tokens.slice(1).map(koreanTokenPattern).join("[- ]?");
                     generated.push(`(?:${surname}[-\\s]?)?${givenName}`);
                 } else {
                     generated.push(buildToken(tokens[0], true));
@@ -791,6 +769,7 @@
                 const pipeIndex = tokens.findIndex((token) => token.includes("|"));
                 let titleAlternatives = [];
                 let nameTokens = [];
+
                 if (pipeIndex !== -1) {
                     const pipeParts = tokens[pipeIndex].split("|");
                     titleAlternatives = [
@@ -798,28 +777,31 @@
                         ...pipeParts.slice(1)
                     ].filter(Boolean);
                     nameTokens = tokens.slice(pipeIndex + 1);
-                } else if (tokens.length >= 4) {
-                    titleAlternatives = [tokens.slice(0, tokens.length - 2).join(" ")];
-                    nameTokens = tokens.slice(tokens.length - 2);
-                } else if (tokens.length === 3) {
-                    titleAlternatives = [tokens[0]];
-                    nameTokens = tokens.slice(1);
-                }
-                if (titleAlternatives.length && nameTokens.length >= 2) {
-                    const titlePattern =
-                        titleAlternatives.length > 1
-                            ? `(?:${titleAlternatives
-                                  .map((title) => title.split(/\s+/).map(tokenPattern).join(" "))
-                                  .join("|")})`
-                            : titleAlternatives[0].split(/\s+/).map(tokenPattern).join(" ");
-                    const surname = buildToken(nameTokens[0], true);
-                    const givenName = buildToken(nameTokens[nameTokens.length - 1], true);
-                    generated.push(`(?:${titlePattern} )?(?:${surname} )?${givenName}`);
-                    generated.push(`(?:${titlePattern} )${surname}`);
-                } else if (nameTokens.length === 1) {
-                    generated.push(buildToken(nameTokens[0], true));
+                } else if (tokens.length >= 3) {
+                    titleAlternatives = [tokens.slice(0, -2).join(" ")];
+                    nameTokens = tokens.slice(-2);
                 } else {
-                    generated.push(tokens.map((token) => buildToken(token, true)).join(" "));
+                    nameTokens = tokens;
+                }
+
+                const k2TokenPattern = (token) => {
+                    const cleaned = String(token || "").trim();
+                    if (cleaned.includes("-")) {
+                        return cleaned.split("-").filter(Boolean).map(escapeRegExp).join("[- ]?");
+                    }
+                    return escapeRegExp(cleaned);
+                };
+
+                if (nameTokens.length >= 2) {
+                    const surname = k2TokenPattern(nameTokens[0]);
+                    const givenName = nameTokens.slice(1).map(k2TokenPattern).join("[- ]?");
+                    const titlePattern = titleAlternatives.length
+                        ? `(?:${titleAlternatives.map((title) => title.split(/\s+/).map(tokenPattern).join(" ")).join("|")}) `
+                        : "";
+                    const optionalTitle = titlePattern ? `(?:${titlePattern})?` : "";
+                    generated.push(`(?<![a-z])(?:${optionalTitle}(?:${surname} )?${givenName})(?![a-z])`);
+                } else {
+                    generated.push(`(?<![a-z])(?:${nameTokens.map(k2TokenPattern).join("[- ]?")})(?![a-z])`);
                 }
                 continue;
             }
@@ -982,13 +964,13 @@
         const frontier = matches
             .map((m) => m.rule.output)
             .filter((val) => typeof val === "string" && val.trim().length > 0);
-        const visitedOutputs = new Set([phrase.toLowerCase()]);
+        const visitedOutputs = new Set([phrase]);
         let depth = 1;
 
         while (frontier.length > 0 && depth <= 4) {
             const nextFrontier = [];
             for (const currentValue of frontier) {
-                const normVal = currentValue.toLowerCase();
+                const normVal = currentValue;
                 if (visitedOutputs.has(normVal)) continue;
                 visitedOutputs.add(normVal);
 
@@ -1013,22 +995,24 @@
             depth++;
         }
 
-        const outputOwnerMap = new Map();
-        for (const m of matches) {
-            const outKey = String(m.rule.output || "").trim();
-            if (!outKey) continue;
-            const csKey = m.rule.caseSensitive ? outKey : outKey.toLowerCase();
-            if (!outputOwnerMap.has(csKey)) {
-                outputOwnerMap.set(csKey, m.ruleId);
-            }
-        }
+        const outputOwners = matches
+            .map((match) => ({
+                rule: match.rule,
+                output: String(match.rule.output || "").trim()
+            }))
+            .filter((owner) => owner.output);
 
         for (const entry of rules) {
             if (seenRuleIds.has(entry.ruleId)) continue;
-            const outKey = String(entry.rule.output || "").trim();
-            if (!outKey) continue;
-            const csKey = entry.rule.caseSensitive ? outKey : outKey.toLowerCase();
-            if (outputOwnerMap.has(csKey)) {
+            const output = String(entry.rule.output || "").trim();
+            if (!output) continue;
+            const hasDuplicateOutput = outputOwners.some((owner) => {
+                if (owner.rule.caseSensitive === true && entry.rule.caseSensitive === true) {
+                    return owner.output === output;
+                }
+                return owner.output.toLowerCase() === output.toLowerCase();
+            });
+            if (hasDuplicateOutput) {
                 seenRuleIds.add(entry.ruleId);
                 matches.push({
                     ...entry,
@@ -1390,8 +1374,12 @@
             let prevRunEndedWithSentenceBoundary = true;
             for (let runIdx = 0; runIdx < extracted.segments.length; runIdx++) {
                 const run = extracted.segments[runIdx];
-                collectLowercaseEvidence(run.text, state.accumulatedLowercaseEvidence);
                 const runNodes = run.segments.map((segment) => segment.node);
+                const evidenceKey = `${getScannedTextNodeId(runNodes[0])}:${run.text}`;
+                if (!state.lowercaseEvidenceScanKeys.has(evidenceKey)) {
+                    collectLowercaseEvidence(run.text, state.accumulatedLowercaseEvidence);
+                    state.lowercaseEvidenceScanKeys.add(evidenceKey);
+                }
                 const runOptions = {
                     isFirstRun: runIdx === 0,
                     precededBySentenceBoundary: prevRunEndedWithSentenceBoundary,
@@ -1963,6 +1951,7 @@
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
             state.accumulatedLowercaseEvidence.clear();
+            state.lowercaseEvidenceScanKeys.clear();
             state.currentCandidates = [];
             state.expandedCandidateIdentities.clear();
             renderRows();
@@ -1973,6 +1962,10 @@
             saveSettings();
         });
         panel.querySelector("#fr-close").addEventListener("click", () => {
+            if (state.dragController && typeof state.dragController.destroy === "function") {
+                state.dragController.destroy();
+                state.dragController = null;
+            }
             panel.remove();
         });
 
@@ -1984,8 +1977,13 @@
         if (typeof GM_registerMenuCommand === "function") {
             GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", () => {
                 const existing = document.getElementById(PANEL_ID);
-                if (existing) existing.remove();
-                else ensurePanel();
+                if (existing) {
+                    if (state.dragController && typeof state.dragController.destroy === "function") {
+                        state.dragController.destroy();
+                        state.dragController = null;
+                    }
+                    existing.remove();
+                } else ensurePanel();
             });
             GM_registerMenuCommand("Scan Page Now", () => {
                 ensurePanel();
