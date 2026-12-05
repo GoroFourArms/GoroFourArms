@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.0.27
+// @version      1.0.27.b
 // @description  CPS scanner with FoxReplace rule matching.
 // @match        *://*/*
 // @downloadURL  https://github.com/GoroFourArms/GoroFourArms/raw/refs/heads/main/Webnovel-Cleaner/WC.js
@@ -176,7 +176,6 @@
         "Why",
         "How",
         "Yes",
-        "No",
         "Not",
         "Don't",
         "Can't",
@@ -506,7 +505,6 @@
         "Share",
         "Like",
         "Subscribe",
-        "Follow",
         "Next",
         "Previous",
         "Prev",
@@ -884,8 +882,6 @@
         "Goddess",
         "Dragon",
         "Dragons",
-        "Spirit",
-        "Spirits",
         "Ghost",
         "Ghosts",
         "Undead",
@@ -924,7 +920,6 @@
         "Price",
         "Cost",
         "Value",
-        "Pay",
         "Payment",
         "Wealth",
         "Fortune",
@@ -1138,7 +1133,6 @@
         "Industry",
         "Service",
         "Product",
-        "System",
         "Process",
         "Method",
         "Theory",
@@ -1147,8 +1141,6 @@
         "Information",
         "Knowledge",
         "Experience",
-        "Skill",
-        "Ability",
         "Effort",
         "Work",
         "Job",
@@ -1157,8 +1149,6 @@
         "Action",
         "Activity",
         "Event",
-        "Process",
-        "Change",
         "Development",
         "Growth",
         "Improvement",
@@ -1183,10 +1173,7 @@
         "Feature",
         "Element",
         "Component",
-        "Part",
         "Section",
-        "Chapter",
-        "Page",
         "Article",
         "Report",
         "Document",
@@ -1207,20 +1194,16 @@
         "Email",
         "Message",
         "Post",
-        "Comment",
         "Review",
         "Rating",
-        "Price",
         "Sale",
         "Order",
         "Customer",
         "Client",
         "Member",
-        "Author",
         "Writer",
         "Reader",
         "Player",
-        "User",
         "Manager",
         "Director",
         "Leader",
@@ -1247,9 +1230,6 @@
         "Doctor",
         "Patient",
         "Nurse",
-        "Teacher",
-        "Professor",
-        "Student",
         "Researcher",
         "Scientist",
         "Engineer",
@@ -1262,21 +1242,14 @@
         "Fan",
         "Audience",
         "Crowd",
-        "Group",
-        "Team",
-        "Family",
         "Couple",
-        "Friend",
-        "Enemy",
         "Boss",
         "Chief",
         "Captain",
-        "General",
         "Colonel",
         "Lieutenant",
         "Sergeant",
         "Private",
-        "Soldier",
         "Sailor",
         "Pilot",
         "Driver",
@@ -1317,7 +1290,6 @@
         "Stay",
         "Meeting",
         "Conference",
-        "Party",
         "Wedding",
         "Funeral",
         "Holiday",
@@ -1334,18 +1306,15 @@
         "Agreement",
         "Rule",
         "Rules",
-        "Law",
         "Right",
         "Rights",
         "Duty",
         "Duties",
         "Responsibility",
-        "Power",
         "Authority",
         "Control",
         "Influence",
         "Impact",
-        "Effect",
         "Cause",
         "Source",
         "Origin",
@@ -1353,7 +1322,6 @@
         "Basis",
         "Foundation",
         "Structure",
-        "System",
         "Model",
         "Pattern",
         "Style",
@@ -1374,7 +1342,6 @@
         "Speed",
         "Rate",
         "Ratio",
-        "Level",
         "Degree",
         "Scale",
         "Standard",
@@ -1404,25 +1371,17 @@
         "Equals",
         "Greater",
         "Less",
-        "More",
-        "Most",
         "Least",
         "Best",
         "Worst",
         "Better",
         "Worse",
-        "First",
-        "Last",
-        "Next",
-        "Previous",
         "Current",
         "Past",
         "Future",
-        "Present",
         "Early",
         "Late",
         "Recent",
-        "Ancient",
         "Forever",
         "Always",
         "Never",
@@ -1460,7 +1419,6 @@
         "Definitely",
         "Probably",
         "Possibly",
-        "Likely",
         "Unlikely",
         "Maybe",
         "Perhaps",
@@ -1469,7 +1427,6 @@
         "Anyhow",
         "Anyway",
         "Anyways",
-        "Besides",
         "Furthermore",
         "Moreover",
         "However",
@@ -1569,36 +1526,17 @@
         "Daily",
         "Hourly",
         "Nightly",
-        "Forever",
         "Ever",
-        "Never",
-        "Somewhere",
-        "Anywhere",
-        "Nowhere",
-        "Everywhere",
-        "Inside",
-        "Outside",
         "Upstairs",
         "Downstairs",
         "Indoors",
         "Outdoors",
         "Abroad",
         "Overseas",
-        "Home",
         "Away",
         "Ahead",
-        "Behind",
-        "Beside",
-        "Beyond",
-        "Within",
-        "Without",
         "Throughout",
-        "Around",
-        "About",
-        "Above",
-        "Below",
         "Underneath",
-        "Beneath",
         "Alongside",
         "Amid",
         "Amidst",
@@ -1642,6 +1580,7 @@
         "Tera"
     ]);
     const All_Words = new Set(WORD_FILTER);
+
     const PRESERVED_TITLE_PATTERNS = [
         /^young\s+master$/i,
         /^young\s+lady$/i,
@@ -1707,6 +1646,7 @@
         /^daoist$/i,
         /^venerable$/i
     ];
+
     const ABBREVIATIONS = new Set([
         "Mr",
         "Mrs",
@@ -1725,40 +1665,26 @@
     ]);
     const TEMPLATES = ["Other", "Korean", "K2", "Japanese", "Japanese 2"];
 
-    // Centralized mutable state: algorithms and UI read/write the same explicit state object.
-    const state = {
-        settings: loadSettings(),
-        currentCandidates: [],
-        accumulatedOccurrences: [],
-        accumulatedLowercaseEvidence: new Set(),
-        isScanning: false,
-        foxReplaceDatabase: loadFoxReplaceDatabase(),
-        pageMatchedFoxReplaceRules: [],
-        foxReplaceFilePicker: null,
-        expandedCandidateIdentities: new Set(),
-        dragController: null
-    };
-
     function loadSettings() {
-        const defaults = {
-            panelPos: { top: 24, left: null, right: 24 },
-            minimized: false,
-            activeTemplate: "Other",
-            edits: {}
-        };
         try {
             const raw =
                 typeof GM_getValue === "function" ? GM_getValue(STORAGE_KEY, null) : localStorage.getItem(STORAGE_KEY);
             const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-            if (!parsed || typeof parsed !== "object") return defaults;
+            const src = parsed && typeof parsed === "object" ? parsed : {};
             return {
-                ...defaults,
-                ...parsed,
-                panelPos: { ...defaults.panelPos, ...(parsed.panelPos || {}) },
-                edits: parsed.edits && typeof parsed.edits === "object" ? parsed.edits : {}
+                activeTemplate: typeof src.activeTemplate === "string" ? src.activeTemplate : "Other",
+                minimized: Boolean(src.minimized),
+                edits: src.edits && typeof src.edits === "object" ? src.edits : {},
+                panelPos:
+                    src.panelPos && typeof src.panelPos === "object" ? src.panelPos : { top: 24, right: 24, left: null }
             };
         } catch {
-            return defaults;
+            return {
+                activeTemplate: "Other",
+                minimized: false,
+                edits: {},
+                panelPos: { top: 24, right: 24, left: null }
+            };
         }
     }
 
@@ -1861,6 +1787,20 @@
         return normalized;
     }
 
+    // Centralized mutable state: algorithms and UI read/write the same explicit state object.
+    const state = {
+        settings: loadSettings(),
+        currentCandidates: [],
+        accumulatedOccurrences: [],
+        accumulatedLowercaseEvidence: new Set(),
+        isScanning: false,
+        foxReplaceDatabase: loadFoxReplaceDatabase(),
+        pageMatchedFoxReplaceRules: [],
+        foxReplaceFilePicker: null,
+        expandedCandidateIdentities: new Set(),
+        dragController: null
+    };
+
     function wildcardPatternToRegExp(pattern) {
         const escaped = String(pattern || "")
             .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -1891,6 +1831,29 @@
         } catch {
             return href.includes(trimmed);
         }
+    }
+
+    function getPageMatchedFoxReplaceRules() {
+        const db = state.foxReplaceDatabase || { groups: [] };
+        const href = typeof location !== "undefined" && location.href ? location.href : "";
+        const entries = [];
+        (db.groups || []).forEach((group, groupIndex) => {
+            if (!group || group.enabled === false) return;
+            const urls = Array.isArray(group.urls) ? group.urls : [];
+            const siteMatches = urls.length === 0 || urls.some((pat) => foxReplaceURLMatches(pat, href));
+            (group.substitutions || []).forEach((rule, ruleIndex) => {
+                if (!rule || rule.enabled === false || typeof rule.input !== "string") return;
+                entries.push({
+                    ruleId: `${groupIndex}:${ruleIndex}:${rule.inputType}:${rule.input}:${rule.output}`,
+                    groupName: group.name,
+                    groupIndex,
+                    ruleIndex,
+                    siteMatches,
+                    rule
+                });
+            });
+        });
+        return entries;
     }
 
     function isNodeVisible(node) {
@@ -2144,12 +2107,6 @@
         return occurrences;
     }
 
-    function extractRunOccurrences(run, options = {}) {
-        if (!run || !run.text) return [];
-        const fallbackNode = Array.isArray(run.segments) && run.segments[0] ? run.segments[0].node : null;
-        return extractOccurrences(run.text, fallbackNode, options);
-    }
-
     function getOccurrenceScanKey(occurrence) {
         const snapshot = String(occurrence && occurrence.textSnapshot ? occurrence.textSnapshot : "");
         const startPos = Number.isFinite(occurrence && occurrence.startPos) ? occurrence.startPos : 0;
@@ -2250,12 +2207,16 @@
         if (lowerPhrase && lowercaseEvidence && lowercaseEvidence.has(lowerPhrase)) {
             return true;
         }
-        const nonTitleTokens = tokens.filter((tok) => {
+
+        const contentTokens = tokens.filter((tok) => {
             const clean = String(tok || "").trim();
-            return clean && !PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(clean));
+            if (!clean) return false;
+            if (/^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(clean)) return false;
+            return !PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(clean));
         });
-        if (nonTitleTokens.length > 0) {
-            const allTokensOrdinary = nonTitleTokens.every((tok) => {
+
+        if (contentTokens.length > 0) {
+            const allContentTokensOrdinary = contentTokens.every((tok) => {
                 const lower = String(tok || "").toLowerCase();
                 return (
                     All_Words.has(tok) ||
@@ -2263,7 +2224,7 @@
                     (lowercaseEvidence && lowercaseEvidence.has(lower) && !/^[A-Z][a-z]{2,}$/.test(tok))
                 );
             });
-            if (allTokensOrdinary) {
+            if (allContentTokensOrdinary) {
                 return true;
             }
         }
@@ -2500,14 +2461,14 @@
                                   .map((title) => title.split(/\s+/).map(tokenPattern).join(" "))
                                   .join("|")})`
                             : titleAlternatives[0].split(/\s+/).map(tokenPattern).join(" ");
-                    const surname = buildToken(nameTokens[0], koreanTokenPattern);
-                    const givenName = buildToken(nameTokens[nameTokens.length - 1], koreanTokenPattern);
+                    const surname = buildToken(nameTokens[0], true);
+                    const givenName = buildToken(nameTokens[nameTokens.length - 1], true);
                     generated.push(`(?:${titlePattern} )?(?:${surname} )?${givenName}`);
                     generated.push(`(?:${titlePattern} )${surname}`);
                 } else if (nameTokens.length === 1) {
-                    generated.push(buildToken(nameTokens[0], koreanTokenPattern));
+                    generated.push(buildToken(nameTokens[0], true));
                 } else {
-                    generated.push(tokens.map((token) => buildToken(token, koreanTokenPattern)).join(" "));
+                    generated.push(tokens.map((token) => buildToken(token, true)).join(" "));
                 }
                 continue;
             }
@@ -2563,54 +2524,29 @@
 
     function compileFoxReplaceRule(rule) {
         const input = String(rule.input || "");
-        const sensitive = rule.caseSensitive === true;
-        if (rule.inputType === "regexp") return new RegExp(input, sensitive ? "gu" : "giu");
-        const escaped = input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        if (rule.inputType === "wholewords") {
-            return new RegExp(`(?<![\p{L}\p{N}\p{M}_])(?:${escaped})(?![\p{L}\p{N}\p{M}_])`, sensitive ? "gu" : "giu");
+        const sensitive = Boolean(rule.caseSensitive);
+        const inputType = rule.inputType || "text";
+        const flags = sensitive ? "gu" : "giu";
+
+        if (inputType === "regexp") {
+            return new RegExp(input, flags);
         }
-        return new RegExp(escaped, sensitive ? "gu" : "giu");
+        if (inputType === "wholewords") {
+            const escaped = escapeRegExp(input);
+            return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
+        }
+        const escaped = escapeRegExp(input);
+        return new RegExp(escaped, flags);
     }
 
-    function getPageMatchedFoxReplaceRules() {
-        const rules = [];
-        (state.foxReplaceDatabase.groups || []).forEach((group, groupIndex) => {
-            if (!group || group.enabled === false) return;
-            const urls = Array.isArray(group.urls) ? group.urls : [];
-            const siteMatches = !urls.length || urls.some((pattern) => foxReplaceURLMatches(pattern, location.href));
-            (group.substitutions || []).forEach((rule, ruleIndex) => {
-                if (!rule || rule.enabled === false || typeof rule.input !== "string" || !rule.input) return;
-                try {
-                    compileFoxReplaceRule({
-                        inputType: rule.inputType || "text",
-                        input: rule.input,
-                        caseSensitive: rule.caseSensitive
-                    });
-                    rules.push({
-                        group,
-                        rule,
-                        groupName: group.name || group.title || `Group ${groupIndex + 1}`,
-                        groupIndex,
-                        ruleIndex,
-                        ruleId: `${groupIndex}:${ruleIndex}`,
-                        siteMatches
-                    });
-                } catch (error) {
-                    console.warn("[WNC] Invalid FoxReplace rule:", groupIndex, ruleIndex, error);
-                }
-            });
-        });
-        return rules;
-    }
-
-    function getCandidateFoxReplaceTokenCount(candidate, rule, value, matchMode) {
-        const phrase = String(candidate.phrase || "").trim();
-        const text = String(value ?? "").trim();
-
-        if (!phrase || !text) return 0;
-
+    function getCandidateFoxReplaceTokenCount(candidate, rule, text, matchMode = "input") {
         try {
-            const normalize = (val) => String(val).normalize("NFKC").replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+            const normalize = (val) =>
+                String(val || "")
+                    .normalize("NFKC")
+                    .replace(/\s+/g, " ")
+                    .trim();
+            const phrase = String(candidate.phrase || "");
             const left = normalize(phrase);
             const right = normalize(text);
 
@@ -2631,8 +2567,8 @@
             }
 
             if (inputType === "wholewords") {
-                const escaped = right.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                const wordRx = new RegExp(`(?<![\p{L}\p{N}\p{M}_])(?:${escaped})(?![\p{L}\p{N}\p{M}_])`, flags);
+                const escaped = escapeRegExp(right);
+                const wordRx = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
                 if (!wordRx.test(left)) return 0;
                 return (right.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length;
             }
@@ -2821,25 +2757,83 @@
     }
 
     // ---------------------------------------------------------------------
-    // UI rendering and scan execution
+    // Pre-render classification & two-table layout
     // ---------------------------------------------------------------------
+
+    function isSecondaryMatchRelation(relation) {
+        return relation === "chain" || relation === "output" || relation === "duplicate-output";
+    }
+
+    function partitionCandidatesForTables(candidates) {
+        const primaryCandidates = [];
+        const secondaryCandidates = [];
+        const seenPrimaryIds = new Set();
+        const seenSecondaryIds = new Set();
+
+        for (const cand of candidates) {
+            const matches = getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
+            const secondaryMatches = matches.filter((m) => isSecondaryMatchRelation(m.relation));
+            const primaryMatches = matches.filter((m) => !isSecondaryMatchRelation(m.relation));
+
+            const hasSecondary = secondaryMatches.length > 0;
+            const hasPrimary = primaryMatches.length > 0;
+
+            if (hasSecondary && !hasPrimary) {
+                if (!seenSecondaryIds.has(cand.identityKey)) {
+                    seenSecondaryIds.add(cand.identityKey);
+                    secondaryCandidates.push({
+                        ...cand,
+                        _resolvedMatches: secondaryMatches
+                    });
+                }
+            } else if (hasSecondary && hasPrimary) {
+                // Keep direct candidate match in Candidate Matches, and move chain/duplicate matches to table 2
+                if (!seenPrimaryIds.has(cand.identityKey)) {
+                    seenPrimaryIds.add(cand.identityKey);
+                    primaryCandidates.push({
+                        ...cand,
+                        _resolvedMatches: primaryMatches
+                    });
+                }
+                if (!seenSecondaryIds.has(cand.identityKey)) {
+                    seenSecondaryIds.add(cand.identityKey);
+                    secondaryCandidates.push({
+                        ...cand,
+                        _resolvedMatches: secondaryMatches
+                    });
+                }
+            } else {
+                if (!seenPrimaryIds.has(cand.identityKey)) {
+                    seenPrimaryIds.add(cand.identityKey);
+                    primaryCandidates.push({
+                        ...cand,
+                        _resolvedMatches: primaryMatches
+                    });
+                }
+            }
+        }
+
+        return { primaryCandidates, secondaryCandidates };
+    }
 
     function getVisibleFoxReplaceMatches(matches) {
         return matches;
     }
 
-    function renderRows() {
-        const tbody = document.getElementById("fr-rows");
+    function renderCandidateTableBody(tbody, candidates, emptyMessage, includeRelationCol = false) {
         if (!tbody) return;
-
-        const candidates = getDiscoveryCandidates(state.currentCandidates);
-
         tbody.innerHTML = "";
+        const colSpan = includeRelationCol ? 10 : 9;
+
         if (!candidates.length) {
-            tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#888;padding:15px;">No candidates found.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="${colSpan}" style="text-align:center;color:#888;padding:15px;">${emptyMessage}</td></tr>`;
             return;
         }
-        const columns = ["group", "replace", "with", "type", "case", "status"];
+
+        const columns = includeRelationCol
+            ? ["group", "replace", "with", "type", "case", "rel", "status"]
+            : ["group", "replace", "with", "type", "case", "status"];
+
         const addCell = (row, value, title = "", className = "") => {
             const td = document.createElement("td");
             td.textContent = value == null || value === "" ? "—" : String(value);
@@ -2860,10 +2854,13 @@
             const familyRowClass = familyBand === 0 ? "fr-family-even" : "fr-family-odd";
 
             const name = state.settings.edits[cand.identityKey] ?? cand.phrase;
-            const matches = getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
+            const matches = Array.isArray(cand._resolvedMatches)
+                ? cand._resolvedMatches
+                : getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
             const expanded = state.expandedCandidateIdentities.has(cand.identityKey);
             const shownMatches = expanded ? matches : matches.slice(0, 1);
             const ruleRows = shownMatches.length ? shownMatches : [null];
+
             ruleRows.forEach((match, ruleRowIndex) => {
                 const tr = document.createElement("tr");
                 tr.className = familyRowClass;
@@ -2936,6 +2933,7 @@
                     emptyRulesCell.textContent = "";
                     tr.appendChild(emptyRulesCell);
                 }
+
                 if (match) {
                     const rule = match.rule;
                     const type = rule.inputType === "regexp" ? "Rx" : rule.inputType === "wholewords" ? "Ww" : "Tx";
@@ -2962,6 +2960,15 @@
                     addCell(tr, rule.output, rule.output, "fr-rule-text");
                     addCell(tr, type);
                     addCell(tr, rule.caseSensitive ? "Y" : "N");
+                    if (includeRelationCol) {
+                        const relLabel =
+                            match.relation === "chain"
+                                ? `Chain ${match.depth}`
+                                : match.relation === "output"
+                                  ? "Output"
+                                  : "DupOut";
+                        addCell(tr, relLabel, relationship);
+                    }
                     const statusCell = document.createElement("td");
                     statusCell.textContent = "●";
                     statusCell.style.color = match.siteMatches ? "#4caf50" : "#f44336";
@@ -2980,6 +2987,23 @@
                 tbody.appendChild(tr);
             });
         }
+    }
+
+    function renderRows() {
+        const primaryTbody = document.getElementById("fr-rows");
+        const secondaryTbody = document.getElementById("fr-chain-dup-rows");
+        if (!primaryTbody && !secondaryTbody) return;
+
+        const orderedCandidates = getDiscoveryCandidates(state.currentCandidates);
+        const { primaryCandidates, secondaryCandidates } = partitionCandidatesForTables(orderedCandidates);
+
+        const primaryCountEl = document.getElementById("fr-primary-count");
+        const secondaryCountEl = document.getElementById("fr-secondary-count");
+        if (primaryCountEl) primaryCountEl.textContent = String(primaryCandidates.length);
+        if (secondaryCountEl) secondaryCountEl.textContent = String(secondaryCandidates.length);
+
+        renderCandidateTableBody(primaryTbody, primaryCandidates, "No candidate matches found.", false);
+        renderCandidateTableBody(secondaryTbody, secondaryCandidates, "No chain matches or output duplicates.", true);
     }
 
     function renderAccumulatedScan() {
@@ -3261,10 +3285,32 @@
                 font-family: Consolas, monospace;
                 font-size: 12px;
             }
+            #${PANEL_ID} .fr-tables-stack {
+                overflow: auto;
+                max-height: 460px;
+                flex: 1;
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                padding: 8px 10px 10px;
+            }
+            #${PANEL_ID} .fr-section-heading {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                font-size: 11px;
+                font-weight: 700;
+                color: #c7cedb;
+                padding: 4px 6px;
+                background: #20242c;
+                border: 1px solid #2d323d;
+                border-radius: 4px;
+            }
             #${PANEL_ID} .fr-tablewrap {
                 overflow: auto;
-                max-height: 420px;
-                flex: 1;
+                max-height: 220px;
+                border: 1px solid #2a2e37;
+                border-radius: 4px;
             }
             #${PANEL_ID} table {
                 width: 100%;
@@ -3329,23 +3375,53 @@
                 />
                 <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
             </div>
-            <div class="fr-tablewrap" id="fr-tablewrap">
-                <table id="fr-table">
-                    <thead>
-                        <tr>
-                            <th>Ct</th>
-                            <th>Name</th>
-                            <th>R</th>
-                            <th class="fr-group-col">Group</th>
-                            <th>Replace</th>
-                            <th>With</th>
-                            <th>Ty</th>
-                            <th>Cs</th>
-                            <th>St</th>
-                        </tr>
-                    </thead>
-                    <tbody id="fr-rows"></tbody>
-                </table>
+            <div class="fr-tables-stack" id="fr-tablewrap">
+                <div class="fr-section-heading">
+                    <span>1. Candidate Matches</span>
+                    <span id="fr-primary-count">0</span>
+                </div>
+                <div class="fr-tablewrap">
+                    <table id="fr-table">
+                        <thead>
+                            <tr>
+                                <th>Ct</th>
+                                <th>Name</th>
+                                <th>R</th>
+                                <th class="fr-group-col">Group</th>
+                                <th>Replace</th>
+                                <th>With</th>
+                                <th>Ty</th>
+                                <th>Cs</th>
+                                <th>St</th>
+                            </tr>
+                        </thead>
+                        <tbody id="fr-rows"></tbody>
+                    </table>
+                </div>
+
+                <div class="fr-section-heading">
+                    <span>2. Chain Matches &amp; Output Duplicates</span>
+                    <span id="fr-secondary-count">0</span>
+                </div>
+                <div class="fr-tablewrap">
+                    <table id="fr-chain-dup-table">
+                        <thead>
+                            <tr>
+                                <th>Ct</th>
+                                <th>Name</th>
+                                <th>R</th>
+                                <th class="fr-group-col">Group</th>
+                                <th>Replace</th>
+                                <th>With</th>
+                                <th>Ty</th>
+                                <th>Cs</th>
+                                <th>Rel</th>
+                                <th>St</th>
+                            </tr>
+                        </thead>
+                        <tbody id="fr-chain-dup-rows"></tbody>
+                    </table>
+                </div>
             </div>
         </div>
         `;
@@ -3383,63 +3459,69 @@
                     return;
                 }
             } catch {}
-            preview.select();
+            const area = document.createElement("textarea");
+            area.value = preview.value;
+            area.style.position = "fixed";
+            area.style.opacity = "0";
+            document.body.appendChild(area);
             try {
-                if (!document.execCommand("copy")) {
-                    console.warn("[WNC] Regex copy failed.");
-                }
+                area.select();
+                document.execCommand("copy");
             } catch (error) {
                 console.warn("[WNC] Regex copy failed:", error);
+            } finally {
+                area.remove();
             }
         });
 
         panel.querySelector("#fr-scan").addEventListener("click", () => runScan(document.body));
         panel.querySelector("#fr-import-json").addEventListener("click", () => {
-            ensureFoxReplaceFilePicker().click();
+            const picker = ensureFoxReplaceFilePicker();
+            picker.click();
         });
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
-            state.accumulatedLowercaseEvidence = new Set();
+            state.accumulatedLowercaseEvidence.clear();
             state.currentCandidates = [];
+            state.expandedCandidateIdentities.clear();
             renderRows();
         });
         panel.querySelector("#fr-minimize").addEventListener("click", () => {
-            state.settings.minimized = !panel.classList.contains("minimized");
+            state.settings.minimized = !state.settings.minimized;
             panel.classList.toggle("minimized", state.settings.minimized);
             saveSettings();
         });
         panel.querySelector("#fr-close").addEventListener("click", () => {
-            if (state.dragController && typeof state.dragController.destroy === "function") {
-                state.dragController.destroy();
-                state.dragController = null;
-            }
             panel.remove();
         });
 
-        updateRegexPreview();
+        renderRows();
         return panel;
     }
 
-    function togglePanel() {
-        const existing = document.getElementById(PANEL_ID);
-        if (existing) {
-            if (state.dragController && typeof state.dragController.destroy === "function") {
-                state.dragController.destroy();
-                state.dragController = null;
-            }
-            existing.remove();
-            return;
+    function init() {
+        if (typeof GM_registerMenuCommand === "function") {
+            GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", () => {
+                const existing = document.getElementById(PANEL_ID);
+                if (existing) existing.remove();
+                else ensurePanel();
+            });
+            GM_registerMenuCommand("Scan Page Now", () => {
+                ensurePanel();
+                runScan(document.body);
+            });
+            GM_registerMenuCommand("Import FoxReplace JSON", () => {
+                ensurePanel();
+                ensureFoxReplaceFilePicker().click();
+            });
         }
         ensurePanel();
         runScan(document.body);
     }
 
-    if (typeof GM_registerMenuCommand === "function") {
-        GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", togglePanel);
-        GM_registerMenuCommand("Import FoxReplace JSON", () => ensureFoxReplaceFilePicker().click());
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init, { once: true });
+    } else {
+        init();
     }
-
-    ensureFoxReplaceFilePicker();
-    ensurePanel();
-    runScan(document.body);
 })();
