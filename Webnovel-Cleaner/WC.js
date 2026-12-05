@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.0.27.b
+// @version      1.0.34
 // @description  CPS scanner with FoxReplace rule matching.
 // @match        *://*/*
 // @downloadURL  https://github.com/GoroFourArms/GoroFourArms/raw/refs/heads/main/Webnovel-Cleaner/WC.js
@@ -18,1634 +18,6 @@
     const STORAGE_KEY = "CPS_settings_v1";
     const FOXREPLACE_DB_KEY = "WNC_foxreplace_db_v1";
     const PANEL_ID = "CPS-panel";
-
-    // Filter out ordinary prose words, common grammatical tokens, and non-name words.
-    const WORD_FILTER = new Set([
-        "A",
-        "An",
-        "The",
-        "And",
-        "Or",
-        "But",
-        "For",
-        "Nor",
-        "Yet",
-        "So",
-        "As",
-        "At",
-        "By",
-        "In",
-        "Of",
-        "On",
-        "To",
-        "Up",
-        "Via",
-        "With",
-        "From",
-        "Into",
-        "Onto",
-        "Upon",
-        "Over",
-        "Under",
-        "After",
-        "Before",
-        "Between",
-        "During",
-        "Through",
-        "Without",
-        "Within",
-        "About",
-        "Above",
-        "Across",
-        "Against",
-        "Along",
-        "Among",
-        "Around",
-        "Behind",
-        "Below",
-        "Beneath",
-        "Beside",
-        "Besides",
-        "Beyond",
-        "Despite",
-        "Down",
-        "Except",
-        "Inside",
-        "Near",
-        "Off",
-        "Out",
-        "Outside",
-        "Past",
-        "Since",
-        "Than",
-        "Toward",
-        "Towards",
-        "Until",
-        "Unto",
-        "I",
-        "Me",
-        "My",
-        "Mine",
-        "Myself",
-        "We",
-        "Us",
-        "Our",
-        "Ours",
-        "Ourselves",
-        "You",
-        "Your",
-        "Yours",
-        "Yourself",
-        "Yourselves",
-        "He",
-        "Him",
-        "His",
-        "Himself",
-        "She",
-        "Her",
-        "Hers",
-        "Herself",
-        "It",
-        "Its",
-        "Itself",
-        "They",
-        "Them",
-        "Their",
-        "Theirs",
-        "Themselves",
-        "This",
-        "That",
-        "These",
-        "Those",
-        "Who",
-        "Whom",
-        "Whose",
-        "Which",
-        "What",
-        "Each",
-        "Every",
-        "Either",
-        "Neither",
-        "Some",
-        "Any",
-        "No",
-        "None",
-        "All",
-        "Both",
-        "Few",
-        "Many",
-        "Much",
-        "More",
-        "Most",
-        "Other",
-        "Another",
-        "Such",
-        "One",
-        "Two",
-        "Three",
-        "Four",
-        "Five",
-        "Six",
-        "Seven",
-        "Eight",
-        "Nine",
-        "Ten",
-        "First",
-        "Second",
-        "Third",
-        "Last",
-        "Next",
-        "Own",
-        "Same",
-        "Very",
-        "Too",
-        "Quite",
-        "Rather",
-        "Just",
-        "Only",
-        "Even",
-        "Still",
-        "Already",
-        "Soon",
-        "Now",
-        "Then",
-        "Here",
-        "There",
-        "When",
-        "Where",
-        "Why",
-        "How",
-        "Yes",
-        "Not",
-        "Don't",
-        "Can't",
-        "Won't",
-        "Didn't",
-        "Isn't",
-        "Aren't",
-        "Wasn't",
-        "Weren't",
-        "Hasn't",
-        "Haven't",
-        "Hadn't",
-        "Would",
-        "Could",
-        "Should",
-        "May",
-        "Might",
-        "Must",
-        "Shall",
-        "Will",
-        "Do",
-        "Does",
-        "Did",
-        "Have",
-        "Has",
-        "Had",
-        "Be",
-        "Am",
-        "Is",
-        "Are",
-        "Was",
-        "Were",
-        "Been",
-        "Being",
-        "Get",
-        "Gets",
-        "Got",
-        "Gotten",
-        "Go",
-        "Goes",
-        "Went",
-        "Gone",
-        "Come",
-        "Comes",
-        "Came",
-        "See",
-        "Sees",
-        "Saw",
-        "Seen",
-        "Know",
-        "Knows",
-        "Knew",
-        "Known",
-        "Think",
-        "Thinks",
-        "Thought",
-        "Take",
-        "Takes",
-        "Took",
-        "Taken",
-        "Make",
-        "Makes",
-        "Made",
-        "Give",
-        "Gives",
-        "Gave",
-        "Given",
-        "Find",
-        "Finds",
-        "Found",
-        "Say",
-        "Says",
-        "Said",
-        "Tell",
-        "Tells",
-        "Told",
-        "Ask",
-        "Asks",
-        "Asked",
-        "Look",
-        "Looks",
-        "Looked",
-        "Feel",
-        "Feels",
-        "Felt",
-        "Leave",
-        "Leaves",
-        "Left",
-        "Call",
-        "Calls",
-        "Called",
-        "Try",
-        "Tries",
-        "Tried",
-        "Need",
-        "Needs",
-        "Needed",
-        "Want",
-        "Wants",
-        "Wanted",
-        "Keep",
-        "Keeps",
-        "Kept",
-        "Let",
-        "Lets",
-        "Put",
-        "Puts",
-        "Mean",
-        "Means",
-        "Meant",
-        "Begin",
-        "Begins",
-        "Began",
-        "Begun",
-        "Seem",
-        "Seems",
-        "Seemed",
-        "Help",
-        "Helps",
-        "Helped",
-        "Show",
-        "Shows",
-        "Showed",
-        "Shown",
-        "Hear",
-        "Hears",
-        "Heard",
-        "Play",
-        "Plays",
-        "Played",
-        "Run",
-        "Runs",
-        "Ran",
-        "Move",
-        "Moves",
-        "Moved",
-        "Live",
-        "Lives",
-        "Lived",
-        "Believe",
-        "Believes",
-        "Believed",
-        "Bring",
-        "Brings",
-        "Brought",
-        "Happen",
-        "Happens",
-        "Happened",
-        "Write",
-        "Writes",
-        "Wrote",
-        "Written",
-        "Sit",
-        "Sits",
-        "Sat",
-        "Stand",
-        "Stands",
-        "Stood",
-        "Lose",
-        "Loses",
-        "Lost",
-        "Pay",
-        "Pays",
-        "Paid",
-        "Meet",
-        "Meets",
-        "Met",
-        "Include",
-        "Includes",
-        "Included",
-        "Continue",
-        "Continues",
-        "Continued",
-        "Set",
-        "Sets",
-        "Learn",
-        "Learns",
-        "Learned",
-        "Change",
-        "Changes",
-        "Changed",
-        "Lead",
-        "Leads",
-        "Led",
-        "Understand",
-        "Understands",
-        "Understood",
-        "Watch",
-        "Watches",
-        "Watched",
-        "Follow",
-        "Follows",
-        "Followed",
-        "Stop",
-        "Stops",
-        "Stopped",
-        "Create",
-        "Creates",
-        "Created",
-        "Speak",
-        "Speaks",
-        "Spoke",
-        "Spoken",
-        "Read",
-        "Reads",
-        "Allow",
-        "Allows",
-        "Allowed",
-        "Add",
-        "Adds",
-        "Added",
-        "Spend",
-        "Spends",
-        "Spent",
-        "Grow",
-        "Grows",
-        "Grew",
-        "Grown",
-        "Open",
-        "Opens",
-        "Opened",
-        "Walk",
-        "Walks",
-        "Walked",
-        "Win",
-        "Wins",
-        "Won",
-        "Offer",
-        "Offers",
-        "Offered",
-        "Remember",
-        "Remembers",
-        "Remembered",
-        "Love",
-        "Loves",
-        "Loved",
-        "Consider",
-        "Considers",
-        "Considered",
-        "Appear",
-        "Appears",
-        "Appeared",
-        "Buy",
-        "Buys",
-        "Bought",
-        "Wait",
-        "Waits",
-        "Waited",
-        "Serve",
-        "Serves",
-        "Served",
-        "Die",
-        "Dies",
-        "Died",
-        "Send",
-        "Sends",
-        "Sent",
-        "Expect",
-        "Expects",
-        "Expected",
-        "Build",
-        "Builds",
-        "Built",
-        "Stay",
-        "Stays",
-        "Stayed",
-        "Fall",
-        "Falls",
-        "Fell",
-        "Fallen",
-        "Cut",
-        "Cuts",
-        "Reach",
-        "Reaches",
-        "Reached",
-        "Kill",
-        "Kills",
-        "Killed",
-        "Remain",
-        "Remains",
-        "Remained",
-        "Suggest",
-        "Suggests",
-        "Suggested",
-        "Raise",
-        "Raises",
-        "Raised",
-        "Pass",
-        "Passes",
-        "Passed",
-        "Sell",
-        "Sells",
-        "Sold",
-        "Require",
-        "Requires",
-        "Required",
-        "Report",
-        "Reports",
-        "Reported",
-        "Decide",
-        "Decides",
-        "Decided",
-        "Pull",
-        "Pulls",
-        "Pulled",
-        "Break",
-        "Breaks",
-        "Broke",
-        "Broken",
-        "Chapter",
-        "Episode",
-        "Part",
-        "Page",
-        "Volume",
-        "Book",
-        "Series",
-        "Title",
-        "Author",
-        "Translator",
-        "Editor",
-        "Note",
-        "Notes",
-        "Comment",
-        "Comments",
-        "Reply",
-        "Replies",
-        "Share",
-        "Like",
-        "Subscribe",
-        "Next",
-        "Previous",
-        "Prev",
-        "Back",
-        "Home",
-        "Menu",
-        "Search",
-        "Login",
-        "Logout",
-        "Sign",
-        "Register",
-        "Profile",
-        "Settings",
-        "Account",
-        "User",
-        "Guest",
-        "Admin",
-        "Moderator",
-        "Advertisement",
-        "Ads",
-        "Sponsor",
-        "Sponsored",
-        "Support",
-        "Donate",
-        "Patreon",
-        "Discord",
-        "Twitter",
-        "Facebook",
-        "Instagram",
-        "YouTube",
-        "TikTok",
-        "Reddit",
-        "Google",
-        "Apple",
-        "Microsoft",
-        "Amazon",
-        "Netflix",
-        "Steam",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-        "Today",
-        "Tomorrow",
-        "Yesterday",
-        "Morning",
-        "Afternoon",
-        "Evening",
-        "Night",
-        "Midnight",
-        "Noon",
-        "Week",
-        "Month",
-        "Year",
-        "Time",
-        "Day",
-        "Days",
-        "Hour",
-        "Hours",
-        "Minute",
-        "Minutes",
-        "Second",
-        "Seconds",
-        "World",
-        "Earth",
-        "Life",
-        "Death",
-        "Power",
-        "Magic",
-        "System",
-        "Level",
-        "Skill",
-        "Skills",
-        "Ability",
-        "Abilities",
-        "Status",
-        "Quest",
-        "Quests",
-        "Mission",
-        "Missions",
-        "Dungeon",
-        "Dungeons",
-        "Tower",
-        "Guild",
-        "Clan",
-        "Sect",
-        "Empire",
-        "Kingdom",
-        "Republic",
-        "Federation",
-        "Alliance",
-        "Union",
-        "Party",
-        "Team",
-        "Squad",
-        "Group",
-        "Club",
-        "School",
-        "Academy",
-        "University",
-        "College",
-        "Class",
-        "Student",
-        "Students",
-        "Teacher",
-        "Professor",
-        "Master",
-        "Lord",
-        "Lady",
-        "King",
-        "Queen",
-        "Prince",
-        "Princess",
-        "Emperor",
-        "Empress",
-        "Duke",
-        "Duchess",
-        "Count",
-        "Countess",
-        "Baron",
-        "Baroness",
-        "Knight",
-        "Knights",
-        "Sir",
-        "Madam",
-        "Mister",
-        "Miss",
-        "Mrs",
-        "Ms",
-        "Dr",
-        "Mr",
-        "Prof",
-        "Man",
-        "Men",
-        "Woman",
-        "Women",
-        "Boy",
-        "Boys",
-        "Girl",
-        "Girls",
-        "Child",
-        "Children",
-        "Person",
-        "People",
-        "Guy",
-        "Guys",
-        "Friend",
-        "Friends",
-        "Enemy",
-        "Enemies",
-        "Family",
-        "Parents",
-        "Father",
-        "Mother",
-        "Brother",
-        "Sister",
-        "Son",
-        "Daughter",
-        "Husband",
-        "Wife",
-        "Baby",
-        "Thing",
-        "Things",
-        "Something",
-        "Anything",
-        "Everything",
-        "Nothing",
-        "Someone",
-        "Anyone",
-        "Everyone",
-        "No one",
-        "Nobody",
-        "Somebody",
-        "Everybody",
-        "Somewhere",
-        "Anywhere",
-        "Everywhere",
-        "Nowhere",
-        "Way",
-        "Ways",
-        "Place",
-        "Places",
-        "Room",
-        "Rooms",
-        "Door",
-        "Doors",
-        "Window",
-        "Windows",
-        "House",
-        "Houses",
-        "City",
-        "Cities",
-        "Town",
-        "Towns",
-        "Village",
-        "Villages",
-        "Country",
-        "Countries",
-        "State",
-        "States",
-        "Street",
-        "Streets",
-        "Road",
-        "Roads",
-        "Land",
-        "Sea",
-        "Ocean",
-        "River",
-        "Mountain",
-        "Mountains",
-        "Forest",
-        "Tree",
-        "Trees",
-        "Fire",
-        "Water",
-        "Air",
-        "Wind",
-        "Stone",
-        "Rock",
-        "Gold",
-        "Silver",
-        "Iron",
-        "Steel",
-        "Blood",
-        "Bone",
-        "Bones",
-        "Flesh",
-        "Skin",
-        "Heart",
-        "Mind",
-        "Soul",
-        "Spirit",
-        "Body",
-        "Head",
-        "Face",
-        "Eye",
-        "Eyes",
-        "Hand",
-        "Hands",
-        "Arm",
-        "Arms",
-        "Leg",
-        "Legs",
-        "Foot",
-        "Feet",
-        "Voice",
-        "Word",
-        "Words",
-        "Name",
-        "Names",
-        "Number",
-        "Numbers",
-        "Side",
-        "Sides",
-        "Top",
-        "Bottom",
-        "Front",
-        "Back",
-        "Left",
-        "Right",
-        "Inside",
-        "Outside",
-        "End",
-        "Beginning",
-        "Start",
-        "Middle",
-        "Center",
-        "Line",
-        "Lines",
-        "Point",
-        "Points",
-        "Case",
-        "Cases",
-        "Fact",
-        "Facts",
-        "Idea",
-        "Ideas",
-        "Reason",
-        "Reasons",
-        "Result",
-        "Results",
-        "Effect",
-        "Effects",
-        "Problem",
-        "Problems",
-        "Question",
-        "Questions",
-        "Answer",
-        "Answers",
-        "Truth",
-        "Lie",
-        "Lies",
-        "Secret",
-        "Secrets",
-        "Plan",
-        "Plans",
-        "Chance",
-        "Chances",
-        "Luck",
-        "Fate",
-        "Destiny",
-        "Hope",
-        "Fear",
-        "Fears",
-        "Anger",
-        "Joy",
-        "Pain",
-        "Sorrow",
-        "Grief",
-        "War",
-        "Peace",
-        "Battle",
-        "Battles",
-        "Fight",
-        "Fights",
-        "Attack",
-        "Attacks",
-        "Defense",
-        "Defence",
-        "Victory",
-        "Defeat",
-        "Force",
-        "Forces",
-        "Army",
-        "Armies",
-        "Soldier",
-        "Soldiers",
-        "Guard",
-        "Guards",
-        "Weapon",
-        "Weapons",
-        "Sword",
-        "Swords",
-        "Blade",
-        "Blades",
-        "Shield",
-        "Armor",
-        "Armour",
-        "Bow",
-        "Arrow",
-        "Arrows",
-        "Spell",
-        "Spells",
-        "Curse",
-        "Curses",
-        "Blessing",
-        "Blessings",
-        "Monster",
-        "Monsters",
-        "Beast",
-        "Beasts",
-        "Demon",
-        "Demons",
-        "Devil",
-        "Devils",
-        "Angel",
-        "Angels",
-        "God",
-        "Gods",
-        "Goddess",
-        "Dragon",
-        "Dragons",
-        "Ghost",
-        "Ghosts",
-        "Undead",
-        "Zombie",
-        "Zombies",
-        "Vampire",
-        "Vampires",
-        "Wolf",
-        "Wolves",
-        "Bear",
-        "Bears",
-        "Snake",
-        "Snakes",
-        "Bird",
-        "Birds",
-        "Horse",
-        "Horses",
-        "Dog",
-        "Dogs",
-        "Cat",
-        "Cats",
-        "Food",
-        "Drink",
-        "Meal",
-        "Dinner",
-        "Lunch",
-        "Breakfast",
-        "Bread",
-        "Meat",
-        "Wine",
-        "Tea",
-        "Coffee",
-        "Money",
-        "Coin",
-        "Coins",
-        "Price",
-        "Cost",
-        "Value",
-        "Payment",
-        "Wealth",
-        "Fortune",
-        "Treasure",
-        "Item",
-        "Items",
-        "Object",
-        "Objects",
-        "Tool",
-        "Tools",
-        "Key",
-        "Keys",
-        "Card",
-        "Cards",
-        "Letter",
-        "Letters",
-        "Paper",
-        "Book",
-        "Books",
-        "Scroll",
-        "Scrolls",
-        "Map",
-        "Maps",
-        "Ring",
-        "Rings",
-        "Crown",
-        "Scepter",
-        "Throne",
-        "Castle",
-        "Palace",
-        "Temple",
-        "Church",
-        "Shrine",
-        "Altar",
-        "Tomb",
-        "Grave",
-        "Graves",
-        "Cave",
-        "Caves",
-        "Bridge",
-        "Gate",
-        "Gates",
-        "Wall",
-        "Walls",
-        "Floor",
-        "Ceiling",
-        "Table",
-        "Chair",
-        "Chairs",
-        "Bed",
-        "Beds",
-        "Clothes",
-        "Shirt",
-        "Pants",
-        "Coat",
-        "Cloak",
-        "Hat",
-        "Shoes",
-        "Boots",
-        "Gloves",
-        "Color",
-        "Colour",
-        "Red",
-        "Blue",
-        "Green",
-        "Yellow",
-        "Black",
-        "White",
-        "Gray",
-        "Grey",
-        "Brown",
-        "Orange",
-        "Purple",
-        "Pink",
-        "Dark",
-        "Light",
-        "Bright",
-        "Shadow",
-        "Shadows",
-        "Sun",
-        "Moon",
-        "Star",
-        "Stars",
-        "Sky",
-        "Cloud",
-        "Clouds",
-        "Rain",
-        "Snow",
-        "Storm",
-        "Thunder",
-        "Lightning",
-        "Ice",
-        "Frost",
-        "Heat",
-        "Cold",
-        "Warm",
-        "Cool",
-        "Dry",
-        "Wet",
-        "Clean",
-        "Dirty",
-        "New",
-        "Old",
-        "Young",
-        "Ancient",
-        "Modern",
-        "Good",
-        "Bad",
-        "Evil",
-        "Great",
-        "Small",
-        "Large",
-        "Big",
-        "Little",
-        "Long",
-        "Short",
-        "Tall",
-        "High",
-        "Low",
-        "Deep",
-        "Wide",
-        "Narrow",
-        "Thick",
-        "Thin",
-        "Heavy",
-        "Strong",
-        "Weak",
-        "Fast",
-        "Slow",
-        "Quick",
-        "Hard",
-        "Soft",
-        "Easy",
-        "Difficult",
-        "Simple",
-        "Complex",
-        "True",
-        "False",
-        "Real",
-        "Fake",
-        "Right",
-        "Wrong",
-        "Safe",
-        "Dangerous",
-        "Free",
-        "Busy",
-        "Ready",
-        "Able",
-        "Likely",
-        "Possible",
-        "Certain",
-        "Clear",
-        "Full",
-        "Empty",
-        "Rich",
-        "Poor",
-        "Dead",
-        "Alive",
-        "Alone",
-        "Together",
-        "Single",
-        "Double",
-        "Public",
-        "Private",
-        "Common",
-        "Special",
-        "General",
-        "Local",
-        "National",
-        "International",
-        "Natural",
-        "Physical",
-        "Mental",
-        "Social",
-        "Political",
-        "Economic",
-        "Military",
-        "Medical",
-        "Legal",
-        "Religious",
-        "Cultural",
-        "Historical",
-        "Scientific",
-        "Technical",
-        "Financial",
-        "Commercial",
-        "Industrial",
-        "Agricultural",
-        "Environmental",
-        "Educational",
-        "Personal",
-        "Individual",
-        "Human",
-        "Animal",
-        "Plant",
-        "Nature",
-        "Science",
-        "History",
-        "Art",
-        "Music",
-        "Culture",
-        "Language",
-        "Society",
-        "Government",
-        "Law",
-        "Policy",
-        "Economy",
-        "Market",
-        "Business",
-        "Company",
-        "Industry",
-        "Service",
-        "Product",
-        "Process",
-        "Method",
-        "Theory",
-        "Research",
-        "Data",
-        "Information",
-        "Knowledge",
-        "Experience",
-        "Effort",
-        "Work",
-        "Job",
-        "Career",
-        "Role",
-        "Action",
-        "Activity",
-        "Event",
-        "Development",
-        "Growth",
-        "Improvement",
-        "Success",
-        "Failure",
-        "Risk",
-        "Opportunity",
-        "Issue",
-        "Challenge",
-        "Goal",
-        "Purpose",
-        "Decision",
-        "Choice",
-        "Option",
-        "Alternative",
-        "Condition",
-        "Situation",
-        "Context",
-        "Environment",
-        "Factor",
-        "Aspect",
-        "Feature",
-        "Element",
-        "Component",
-        "Section",
-        "Article",
-        "Report",
-        "Document",
-        "Record",
-        "List",
-        "Table",
-        "Figure",
-        "Image",
-        "Video",
-        "Audio",
-        "File",
-        "Program",
-        "Software",
-        "Application",
-        "Website",
-        "Network",
-        "Internet",
-        "Email",
-        "Message",
-        "Post",
-        "Review",
-        "Rating",
-        "Sale",
-        "Order",
-        "Customer",
-        "Client",
-        "Member",
-        "Writer",
-        "Reader",
-        "Player",
-        "Manager",
-        "Director",
-        "Leader",
-        "President",
-        "Minister",
-        "Officer",
-        "Agent",
-        "Representative",
-        "Official",
-        "Staff",
-        "Employee",
-        "Worker",
-        "Partner",
-        "Colleague",
-        "Neighbor",
-        "Stranger",
-        "Victim",
-        "Witness",
-        "Suspect",
-        "Criminal",
-        "Judge",
-        "Lawyer",
-        "Police",
-        "Doctor",
-        "Patient",
-        "Nurse",
-        "Researcher",
-        "Scientist",
-        "Engineer",
-        "Artist",
-        "Actor",
-        "Musician",
-        "Singer",
-        "Athlete",
-        "Coach",
-        "Fan",
-        "Audience",
-        "Crowd",
-        "Couple",
-        "Boss",
-        "Chief",
-        "Captain",
-        "Colonel",
-        "Lieutenant",
-        "Sergeant",
-        "Private",
-        "Sailor",
-        "Pilot",
-        "Driver",
-        "Cook",
-        "Chef",
-        "Waiter",
-        "Farmer",
-        "Merchant",
-        "Trader",
-        "Banker",
-        "Investor",
-        "Owner",
-        "Buyer",
-        "Seller",
-        "Winner",
-        "Loser",
-        "Hero",
-        "Villain",
-        "Legend",
-        "Myth",
-        "Story",
-        "Tale",
-        "Novel",
-        "Poem",
-        "Song",
-        "Movie",
-        "Film",
-        "Show",
-        "Game",
-        "Sport",
-        "Match",
-        "Race",
-        "Tour",
-        "Trip",
-        "Journey",
-        "Travel",
-        "Visit",
-        "Stay",
-        "Meeting",
-        "Conference",
-        "Wedding",
-        "Funeral",
-        "Holiday",
-        "Vacation",
-        "Festival",
-        "Ceremony",
-        "Award",
-        "Prize",
-        "Gift",
-        "Present",
-        "Offer",
-        "Deal",
-        "Contract",
-        "Agreement",
-        "Rule",
-        "Rules",
-        "Right",
-        "Rights",
-        "Duty",
-        "Duties",
-        "Responsibility",
-        "Authority",
-        "Control",
-        "Influence",
-        "Impact",
-        "Cause",
-        "Source",
-        "Origin",
-        "Base",
-        "Basis",
-        "Foundation",
-        "Structure",
-        "Model",
-        "Pattern",
-        "Style",
-        "Type",
-        "Kind",
-        "Sort",
-        "Form",
-        "Shape",
-        "Size",
-        "Weight",
-        "Length",
-        "Width",
-        "Height",
-        "Depth",
-        "Area",
-        "Space",
-        "Volume",
-        "Speed",
-        "Rate",
-        "Ratio",
-        "Degree",
-        "Scale",
-        "Standard",
-        "Quality",
-        "Quantity",
-        "Amount",
-        "Total",
-        "Sum",
-        "Average",
-        "Percent",
-        "Percentage",
-        "Fraction",
-        "Half",
-        "Quarter",
-        "Pair",
-        "Dozen",
-        "Hundred",
-        "Thousand",
-        "Million",
-        "Billion",
-        "Zero",
-        "Plus",
-        "Minus",
-        "Times",
-        "Divided",
-        "Equal",
-        "Equals",
-        "Greater",
-        "Less",
-        "Least",
-        "Best",
-        "Worst",
-        "Better",
-        "Worse",
-        "Current",
-        "Past",
-        "Future",
-        "Early",
-        "Late",
-        "Recent",
-        "Forever",
-        "Always",
-        "Never",
-        "Often",
-        "Sometimes",
-        "Rarely",
-        "Seldom",
-        "Usually",
-        "Generally",
-        "Normally",
-        "Specially",
-        "Especially",
-        "Particularly",
-        "Mainly",
-        "Mostly",
-        "Largely",
-        "Partly",
-        "Partially",
-        "Completely",
-        "Totally",
-        "Entirely",
-        "Fully",
-        "Halfway",
-        "Almost",
-        "Nearly",
-        "Practically",
-        "Virtually",
-        "Basically",
-        "Essentially",
-        "Actually",
-        "Really",
-        "Truly",
-        "Indeed",
-        "Certainly",
-        "Definitely",
-        "Probably",
-        "Possibly",
-        "Unlikely",
-        "Maybe",
-        "Perhaps",
-        "Somehow",
-        "Somewhat",
-        "Anyhow",
-        "Anyway",
-        "Anyways",
-        "Furthermore",
-        "Moreover",
-        "However",
-        "Nevertheless",
-        "Nonetheless",
-        "Therefore",
-        "Thus",
-        "Consequently",
-        "Hence",
-        "Accordingly",
-        "Instead",
-        "Otherwise",
-        "Meanwhile",
-        "Meantime",
-        "Afterward",
-        "Afterwards",
-        "Later",
-        "Earlier",
-        "Recently",
-        "Lately",
-        "Previously",
-        "Formerly",
-        "Initially",
-        "Originally",
-        "Finally",
-        "Eventually",
-        "Ultimately",
-        "Suddenly",
-        "Quickly",
-        "Slowly",
-        "Easily",
-        "Hardly",
-        "Scarcely",
-        "Barely",
-        "Simply",
-        "Merely",
-        "Solely",
-        "Purely",
-        "Strictly",
-        "Directly",
-        "Indirectly",
-        "Closely",
-        "Clearly",
-        "Plainly",
-        "Obviously",
-        "Evidently",
-        "Apparently",
-        "Seemingly",
-        "Supposedly",
-        "Allegedly",
-        "Reportedly",
-        "Presumably",
-        "Conceivably",
-        "Undoubtedly",
-        "Unquestionably",
-        "Indisputably",
-        "Admittedly",
-        "Granted",
-        "Hopefully",
-        "Thankfully",
-        "Fortunately",
-        "Unfortunately",
-        "Sadly",
-        "Happily",
-        "Gladly",
-        "Willingly",
-        "Eagerly",
-        "Anxiously",
-        "Nervously",
-        "Calmly",
-        "Quietly",
-        "Silently",
-        "Loudly",
-        "Softly",
-        "Gently",
-        "Roughly",
-        "Sharply",
-        "Smoothly",
-        "Steadily",
-        "Gradually",
-        "Rapidly",
-        "Swiftly",
-        "Abruptly",
-        "Briefly",
-        "Shortly",
-        "Constantly",
-        "Continually",
-        "Continuously",
-        "Repeatedly",
-        "Frequently",
-        "Occasionally",
-        "Periodically",
-        "Annually",
-        "Yearly",
-        "Monthly",
-        "Weekly",
-        "Daily",
-        "Hourly",
-        "Nightly",
-        "Ever",
-        "Upstairs",
-        "Downstairs",
-        "Indoors",
-        "Outdoors",
-        "Abroad",
-        "Overseas",
-        "Away",
-        "Ahead",
-        "Throughout",
-        "Underneath",
-        "Alongside",
-        "Amid",
-        "Amidst",
-        "Amongst",
-        "Contra",
-        "Versus",
-        "Per",
-        "Pro",
-        "Re",
-        "Ex",
-        "Vice",
-        "Post",
-        "Pre",
-        "Anti",
-        "Non",
-        "Sub",
-        "Super",
-        "Ultra",
-        "Mega",
-        "Micro",
-        "Mini",
-        "Macro",
-        "Multi",
-        "Semi",
-        "Demi",
-        "Hemi",
-        "Poly",
-        "Mono",
-        "Uni",
-        "Bi",
-        "Tri",
-        "Quad",
-        "Quint",
-        "Hex",
-        "Oct",
-        "Dec",
-        "Cent",
-        "Milli",
-        "Kilo",
-        "Giga",
-        "Tera"
-    ]);
-    const All_Words = new Set(WORD_FILTER);
-
-    const PRESERVED_TITLE_PATTERNS = [
-        /^young\s+master$/i,
-        /^young\s+lady$/i,
-        /^young\s+miss$/i,
-        /^young\s+lord$/i,
-        /^sect\s+master$/i,
-        /^sect\s+leader$/i,
-        /^guild\s+master$/i,
-        /^pavilion\s+master$/i,
-        /^palace\s+master$/i,
-        /^clan\s+head$/i,
-        /^clan\s+leader$/i,
-        /^family\s+head$/i,
-        /^patriarch$/i,
-        /^matriarch$/i,
-        /^grand\s+elder$/i,
-        /^great\s+elder$/i,
-        /^first\s+elder$/i,
-        /^second\s+elder$/i,
-        /^third\s+elder$/i,
-        /^supreme\s+elder$/i,
-        /^elder$/i,
-        /^master$/i,
-        /^grandmaster$/i,
-        /^lord$/i,
-        /^lady$/i,
-        /^duke$/i,
-        /^duchess$/i,
-        /^count$/i,
-        /^countess$/i,
-        /^marquis$/i,
-        /^baron$/i,
-        /^viscount$/i,
-        /^prince$/i,
-        /^princess$/i,
-        /^emperor$/i,
-        /^empress$/i,
-        /^king$/i,
-        /^queen$/i,
-        /^chief$/i,
-        /^captain$/i,
-        /^commander$/i,
-        /^general$/i,
-        /^director$/i,
-        /^chairman$/i,
-        /^president$/i,
-        /^vice\s+president$/i,
-        /^manager$/i,
-        /^team\s+leader$/i,
-        /^department\s+head$/i,
-        /^professor$/i,
-        /^doctor$/i,
-        /^sir$/i,
-        /^madam$/i,
-        /^senior\s+brother$/i,
-        /^senior\s+sister$/i,
-        /^junior\s+brother$/i,
-        /^junior\s+sister$/i,
-        /^eldest\s+brother$/i,
-        /^eldest\s+sister$/i,
-        /^martial\s+uncle$/i,
-        /^martial\s+aunt$/i,
-        /^daoist$/i,
-        /^venerable$/i
-    ];
 
     const ABBREVIATIONS = new Set([
         "Mr",
@@ -1674,6 +46,17 @@
             return {
                 activeTemplate: typeof src.activeTemplate === "string" ? src.activeTemplate : "Other",
                 minimized: Boolean(src.minimized),
+                discoverySortActive: src.discoverySortActive !== false,
+                filterWords: Array.isArray(src.filterWords)
+                    ? [
+                          ...new Set(
+                              src.filterWords
+                                  .filter((word) => typeof word === "string")
+                                  .map((word) => word.trim())
+                                  .filter(Boolean)
+                          )
+                      ]
+                    : [],
                 edits: src.edits && typeof src.edits === "object" ? src.edits : {},
                 panelPos:
                     src.panelPos && typeof src.panelPos === "object" ? src.panelPos : { top: 24, right: 24, left: null }
@@ -1682,6 +65,8 @@
             return {
                 activeTemplate: "Other",
                 minimized: false,
+                discoverySortActive: true,
+                filterWords: [],
                 edits: {},
                 panelPos: { top: 24, right: 24, left: null }
             };
@@ -2014,28 +399,6 @@
         return false;
     }
 
-    function isPreservedTitleOrFormOfAddress(phrase) {
-        const normalized = String(phrase || "")
-            .trim()
-            .replace(/\s+/g, " ");
-        if (!normalized) return false;
-        if (PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(normalized))) {
-            return true;
-        }
-        const tokens = normalized.split(/\s+/);
-        if (tokens.length >= 2) {
-            const firstOne = tokens[0];
-            const firstTwo = `${tokens[0]} ${tokens[1]}`;
-            if (
-                PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(firstOne)) ||
-                PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(firstTwo))
-            ) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     function collectLowercaseEvidence(text, evidenceSet = new Set()) {
         const snapshot = String(text || "");
         const lowerRegex = /\b[\p{Ll}][\p{L}\p{M}\p{N}'’-]*(?:\s+[\p{Ll}][\p{L}\p{M}\p{N}'’ -]*){0,2}\b/gu;
@@ -2115,26 +478,7 @@
         return `${snapshot.length}:${startPos}:${endPos}:${phrase}`;
     }
 
-    function buildKnownTokens(occurrences) {
-        const tokens = new Set();
-        for (const occ of occurrences) {
-            for (const part of String(occ.phrase || "")
-                .trim()
-                .split(/\s+/)) {
-                const cleaned = part.replace(/^(?:[’‘"“'(\[<{]+)|(?:[’‘"“')\]}>.,!?;:]+)$/g, "");
-                if (!cleaned) continue;
-                tokens.add(cleaned);
-                if (cleaned.includes("-")) {
-                    for (const sub of cleaned.split("-")) {
-                        if (sub) tokens.add(sub);
-                    }
-                }
-            }
-        }
-        return tokens;
-    }
-
-    function meaningfulTokens(phrase, knownTokens = null) {
+    function meaningfulTokens(phrase) {
         const rawParts = String(phrase || "")
             .trim()
             .split(/\s+/)
@@ -2156,8 +500,6 @@
                 }
                 continue;
             }
-            const isKnown = knownTokens ? knownTokens.has(clean) : false;
-            if ((WORD_FILTER.has(clean) || All_Words.has(clean)) && !isKnown) continue;
             tokens.push(clean);
         }
         while (tokens.length > 0 && /^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(tokens[0])) {
@@ -2183,9 +525,6 @@
     }
 
     function hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence) {
-        if (isPreservedTitleOrFormOfAddress(candidate.phrase)) {
-            return false;
-        }
         const tokens = candidate.normalizedTokens || [];
         if (!tokens.length) return false;
 
@@ -2195,10 +534,10 @@
             if (/^[A-Z]{2,}$/.test(rawTok)) {
                 return false;
             }
-            if (All_Words.has(rawTok) || WORD_FILTER.has(rawTok) || lowerTok.length <= 1) {
+            if (lowerTok.length <= 1) {
                 return true;
             }
-            return false;
+            return Boolean(lowercaseEvidence && lowercaseEvidence.has(lowerTok));
         }
 
         const lowerPhrase = String(candidate.phrase || "")
@@ -2211,20 +550,16 @@
         const contentTokens = tokens.filter((tok) => {
             const clean = String(tok || "").trim();
             if (!clean) return false;
-            if (/^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(clean)) return false;
-            return !PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(clean));
+            return !/^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(clean);
         });
 
         if (contentTokens.length > 0) {
-            const allContentTokensOrdinary = contentTokens.every((tok) => {
+            const allContentTokensPositional = contentTokens.every((tok) => {
+                if (/^[A-Z]{2,}$/.test(String(tok || ""))) return false;
                 const lower = String(tok || "").toLowerCase();
-                return (
-                    All_Words.has(tok) ||
-                    WORD_FILTER.has(tok) ||
-                    (lowercaseEvidence && lowercaseEvidence.has(lower) && !/^[A-Z][a-z]{2,}$/.test(tok))
-                );
+                return Boolean(lowercaseEvidence && lowercaseEvidence.has(lower));
             });
-            if (allContentTokensOrdinary) {
+            if (allContentTokensPositional) {
                 return true;
             }
         }
@@ -2232,9 +567,6 @@
     }
 
     function isSentenceStartOnlyCandidate(candidate, lowercaseEvidence) {
-        if (isPreservedTitleOrFormOfAddress(candidate.phrase)) {
-            return false;
-        }
         const occs = candidate.sourceOccurrences || [];
         if (!occs.length) return false;
         const hasNonSentenceStartOccurrence = occs.some((occ) => !occ.atSentenceStart);
@@ -2283,15 +615,33 @@
         });
     }
 
+    function normalizeManualFilterEntry(value) {
+        return String(value || "")
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}]+/gu, " ")
+            .trim();
+    }
+
+    function isManuallyFilteredCandidate(candidate) {
+        const candidateText = normalizeManualFilterEntry(candidate && candidate.phrase);
+        if (!candidateText) return false;
+        const paddedCandidate = ` ${candidateText} `;
+        const entries = Array.isArray(state.settings.filterWords) ? state.settings.filterWords : [];
+        return entries.some((entry) => {
+            const normalizedEntry = normalizeManualFilterEntry(entry);
+            return normalizedEntry && paddedCandidate.includes(` ${normalizedEntry} `);
+        });
+    }
+
     function processCandidates(occurrences, lowercaseEvidence = new Set()) {
-        const knownTokens = buildKnownTokens(occurrences);
         const phraseMap = new Map();
         for (const occ of occurrences) {
             const phrase = String(occ.phrase || "").trim();
             if (!phrase) continue;
             if (!/[\p{Lu}]/u.test(phrase)) continue;
 
-            const tokens = meaningfulTokens(phrase, knownTokens);
+            const tokens = meaningfulTokens(phrase);
             if (!tokens.length) continue;
             const displayPhrase = tokens.join(" ");
             if (!/[\p{Lu}]/u.test(displayPhrase)) continue;
@@ -2324,7 +674,8 @@
         const filteredBySentenceStart = [...phraseMap.values()].filter(
             (cand) => !isSentenceStartOnlyCandidate(cand, lowercaseEvidence)
         );
-        const counted = calculateCandidateCounts(filteredBySentenceStart);
+        const filteredByManualWords = filteredBySentenceStart.filter((cand) => !isManuallyFilteredCandidate(cand));
+        const counted = calculateCandidateCounts(filteredByManualWords);
         return applyEarlyRarityFilter(counted);
     }
 
@@ -2533,7 +884,7 @@
         }
         if (inputType === "wholewords") {
             const escaped = escapeRegExp(input);
-            return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
+            return new RegExp(`(?<![A-Za-z0-9_])(?:${escaped})(?![A-Za-z0-9_])`, flags);
         }
         const escaped = escapeRegExp(input);
         return new RegExp(escaped, flags);
@@ -2552,7 +903,7 @@
 
             if (matchMode === "output") {
                 const equal = rule.caseSensitive === true ? left === right : left.toLowerCase() === right.toLowerCase();
-                return equal ? (phrase.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length : 0;
+                return equal ? (phrase.match(/[A-Za-z0-9_]+/g) || []).length : 0;
             }
 
             const inputType = rule.inputType || "text";
@@ -2563,20 +914,20 @@
                 const m = left.match(rx);
                 if (!m) return 0;
                 const matchedText = m[0] || left;
-                return (matchedText.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length;
+                return (matchedText.match(/[A-Za-z0-9_]+/g) || []).length;
             }
 
             if (inputType === "wholewords") {
                 const escaped = escapeRegExp(right);
-                const wordRx = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
+                const wordRx = new RegExp(`(?<![A-Za-z0-9_])(?:${escaped})(?![A-Za-z0-9_])`, flags);
                 if (!wordRx.test(left)) return 0;
-                return (right.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length;
+                return (right.match(/[A-Za-z0-9_]+/g) || []).length;
             }
 
             const hay = rule.caseSensitive === true ? left : left.toLowerCase();
             const needle = rule.caseSensitive === true ? right : right.toLowerCase();
             if (!hay.includes(needle)) return 0;
-            return (right.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length;
+            return (right.match(/[A-Za-z0-9_]+/g) || []).length;
         } catch {
             return 0;
         }
@@ -2694,6 +1045,18 @@
         if (!Array.isArray(candidates) || !candidates.length) return [];
 
         const getCount = (cand) => cand.phraseCount ?? cand.occurrences ?? 0;
+        const compareByCountDesc = (a, b) =>
+            getCount(b) - getCount(a) ||
+            (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
+            String(a.phrase || "").localeCompare(String(b.phrase || ""));
+
+        if (!state.settings.discoverySortActive) {
+            return [...candidates].sort(compareByCountDesc).map((member, idx) => ({
+                ...member,
+                familyId: `flat-${idx}`
+            }));
+        }
+
         const getTokens = (cand) => {
             if (Array.isArray(cand.normalizedTokens) && cand.normalizedTokens.length) {
                 return cand.normalizedTokens.map((t) => String(t).toLowerCase());
@@ -2740,11 +1103,6 @@
             groupsByRoot.get(root).push(cand);
         });
 
-        const compareByCountDesc = (a, b) =>
-            getCount(b) - getCount(a) ||
-            (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
-            String(a.phrase || "").localeCompare(String(b.phrase || ""));
-
         const groups = [...groupsByRoot.entries()].map(([rootKey, members], idx) => {
             const sortedMembers = [...members].sort(compareByCountDesc);
             return sortedMembers.map((member) => ({
@@ -2767,49 +1125,41 @@
     function partitionCandidatesForTables(candidates) {
         const primaryCandidates = [];
         const secondaryCandidates = [];
-        const seenPrimaryIds = new Set();
-        const seenSecondaryIds = new Set();
 
         for (const cand of candidates) {
             const matches = getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
-            const secondaryMatches = matches.filter((m) => isSecondaryMatchRelation(m.relation));
-            const primaryMatches = matches.filter((m) => !isSecondaryMatchRelation(m.relation));
+            const seenInPrimary = new Set();
+            const seenInSecondary = new Set();
+            const directMatches = [];
+            const secondaryMatches = [];
 
-            const hasSecondary = secondaryMatches.length > 0;
-            const hasPrimary = primaryMatches.length > 0;
+            for (const m of matches) {
+                const matchKey = `${m.ruleId}:${m.relation}:${m.depth ?? 0}`;
+                if (m.relation === "direct") {
+                    if (!seenInPrimary.has(matchKey)) {
+                        seenInPrimary.add(matchKey);
+                        directMatches.push(m);
+                    }
+                } else if (isSecondaryMatchRelation(m.relation)) {
+                    if (!seenInSecondary.has(matchKey)) {
+                        seenInSecondary.add(matchKey);
+                        secondaryMatches.push(m);
+                    }
+                }
+            }
 
-            if (hasSecondary && !hasPrimary) {
-                if (!seenSecondaryIds.has(cand.identityKey)) {
-                    seenSecondaryIds.add(cand.identityKey);
-                    secondaryCandidates.push({
-                        ...cand,
-                        _resolvedMatches: secondaryMatches
-                    });
-                }
-            } else if (hasSecondary && hasPrimary) {
-                // Keep direct candidate match in Candidate Matches, and move chain/duplicate matches to table 2
-                if (!seenPrimaryIds.has(cand.identityKey)) {
-                    seenPrimaryIds.add(cand.identityKey);
-                    primaryCandidates.push({
-                        ...cand,
-                        _resolvedMatches: primaryMatches
-                    });
-                }
-                if (!seenSecondaryIds.has(cand.identityKey)) {
-                    seenSecondaryIds.add(cand.identityKey);
-                    secondaryCandidates.push({
-                        ...cand,
-                        _resolvedMatches: secondaryMatches
-                    });
-                }
-            } else {
-                if (!seenPrimaryIds.has(cand.identityKey)) {
-                    seenPrimaryIds.add(cand.identityKey);
-                    primaryCandidates.push({
-                        ...cand,
-                        _resolvedMatches: primaryMatches
-                    });
-                }
+            if (directMatches.length > 0) {
+                primaryCandidates.push({
+                    ...cand,
+                    _resolvedMatches: directMatches
+                });
+            }
+
+            if (secondaryMatches.length > 0) {
+                secondaryCandidates.push({
+                    ...cand,
+                    _resolvedMatches: secondaryMatches
+                });
             }
         }
 
@@ -2952,7 +1302,10 @@
                               : match.relation === "chain"
                                 ? `Replacement chain (step ${match.depth})`
                                 : "Duplicate output match (exact output equality)";
-                    regexButton.title = relationship;
+                    const siteWarning = match.siteMatches
+                        ? ""
+                        : " [Site mismatch warning: rule does not match this site]";
+                    regexButton.title = `${relationship}${siteWarning}`;
                     regexButton.style.cssText =
                         "display:inline-block;border:0;background:transparent;color:inherit;padding:0;text-align:left;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;cursor:pointer;";
                     if (!match.siteMatches) regexButton.style.color = "#f44336";
@@ -2962,19 +1315,21 @@
                     addCell(tr, rule.caseSensitive ? "Y" : "N");
                     if (includeRelationCol) {
                         const relLabel =
-                            match.relation === "chain"
-                                ? `Chain ${match.depth}`
-                                : match.relation === "output"
-                                  ? "Output"
-                                  : "DupOut";
-                        addCell(tr, relLabel, relationship);
+                            match.relation === "direct"
+                                ? "Direct"
+                                : match.relation === "chain"
+                                  ? `Chain ${match.depth}`
+                                  : match.relation === "output"
+                                    ? "Output"
+                                    : "Duplicate Output";
+                        addCell(tr, relLabel, `${relationship}${siteWarning}`);
                     }
                     const statusCell = document.createElement("td");
-                    statusCell.textContent = "●";
+                    statusCell.textContent = match.siteMatches ? "●" : "⚠";
                     statusCell.style.color = match.siteMatches ? "#4caf50" : "#f44336";
                     statusCell.title = match.siteMatches
                         ? "Rule matches this page and the site is allowed"
-                        : "Rule matches this page, but the site does not match";
+                        : "Site mismatch warning: rule matches this page, but site restrictions do not match";
                     statusCell.style.textAlign = "center";
                     tr.appendChild(statusCell);
                 } else {
@@ -2987,6 +1342,17 @@
                 tbody.appendChild(tr);
             });
         }
+    }
+
+    function updateDiscoverySortButtonUI() {
+        const btn = document.getElementById("fr-discovery-sort");
+        if (!btn) return;
+        const active = Boolean(state.settings.discoverySortActive);
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.title = active
+            ? "Discovery Sort ON (grouped by shared name tokens) — click to switch to frequency sort"
+            : "Discovery Sort OFF (sorted by frequency only) — click to group related name families";
     }
 
     function renderRows() {
@@ -3002,7 +1368,7 @@
         if (primaryCountEl) primaryCountEl.textContent = String(primaryCandidates.length);
         if (secondaryCountEl) secondaryCountEl.textContent = String(secondaryCandidates.length);
 
-        renderCandidateTableBody(primaryTbody, primaryCandidates, "No candidate matches found.", false);
+        renderCandidateTableBody(primaryTbody, primaryCandidates, "No direct FoxReplace matches found.", false);
         renderCandidateTableBody(secondaryTbody, secondaryCandidates, "No chain matches or output duplicates.", true);
     }
 
@@ -3207,18 +1573,21 @@
                 font-size: 13px;
                 margin-right: auto;
             }
-            #${PANEL_ID} .fr-discovery-badge {
+            #${PANEL_ID} .fr-discovery-btn {
                 display: inline-flex;
                 align-items: center;
-                padding: 2px 6px;
-                border: 1px solid #4c6b9a;
+                padding: 2px 7px;
+                border: 1px solid #3c4352;
                 border-radius: 3px;
+                background: #2b303b;
+                color: #b8beca;
+                font: 11px/1.2 Arial, sans-serif;
+                cursor: pointer;
+            }
+            #${PANEL_ID} .fr-discovery-btn.active {
+                border-color: #4c6b9a;
                 background: #222c3a;
                 color: #8ab4f8;
-                font:
-                    11px/1 Arial,
-                    sans-serif;
-                user-select: none;
             }
             #${PANEL_ID} button {
                 background: #2b303b;
@@ -3262,6 +1631,45 @@
                 padding: 6px 10px;
                 border-bottom: 1px solid #2a2e37;
                 background: #1b1e24;
+            }
+            #${PANEL_ID} .fr-filter-editor {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                margin-right: 4px;
+            }
+            #${PANEL_ID} .fr-filter-editor input {
+                width: 118px;
+                min-width: 90px;
+                background: #121418;
+                color: #e6e9ef;
+                border: 1px solid #363c4a;
+                border-radius: 4px;
+                padding: 4px 6px;
+                font: 11px Arial, sans-serif;
+            }
+            #${PANEL_ID} .fr-filter-editor button {
+                padding: 3px 6px;
+            }
+            #${PANEL_ID} .fr-filter-chip {
+                display: inline-flex;
+                align-items: center;
+                gap: 3px;
+                padding: 2px 5px;
+                border: 1px solid #414957;
+                border-radius: 10px;
+                background: #252a33;
+                color: #cbd3df;
+                font-size: 10px;
+                white-space: nowrap;
+            }
+            #${PANEL_ID} .fr-filter-chip button {
+                border: 0;
+                padding: 0 2px;
+                background: transparent;
+                color: #e6a0a0;
+                font-size: 11px;
+                line-height: 1;
             }
             #${PANEL_ID} .fr-templates button.active {
                 background: #3b6ea5;
@@ -3353,7 +1761,7 @@
         </style>
         <div class="fr-header" id="fr-drag-handle">
             <span class="fr-title">Webnovel Cleaner</span>
-            <span id="fr-discovery-sort" class="fr-discovery-badge" aria-label="Discovery Sort active" title="Discovery Sort is active">Discovery Sort</span>
+            <button id="fr-discovery-sort" type="button" class="fr-discovery-btn">Discovery Sort</button>
             <button id="fr-scan" title="Scan the page">🔍</button>
             <button id="fr-import-json" type="button" title="Import FoxReplace JSON">JSON</button>
             <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
@@ -3364,7 +1772,13 @@
             <div class="fr-editor-row">
                 <input id="fr-candidate-editor" type="text" placeholder="Selected candidate / text for regex generation" />
             </div>
-            <div class="fr-templates" id="fr-templates"></div>
+            <div class="fr-templates" id="fr-templates">
+                <div class="fr-filter-editor" title="Manually exclude matching candidate words or phrases">
+                    <input id="fr-filter-word" type="text" placeholder="Add filter word" aria-label="Word or phrase to filter" />
+                    <button id="fr-filter-add" type="button" title="Add word or phrase to filter">Add</button>
+                </div>
+                <span id="fr-filter-list" style="display: contents;"></span>
+            </div>
             <div class="fr-regex-preview-row">
                 <input
                     id="fr-regex-preview"
@@ -3430,8 +1844,75 @@
         applyPanelPosition(panel);
         if (state.settings.minimized) panel.classList.add("minimized");
         setupDrag(panel, panel.querySelector("#fr-drag-handle"));
+        updateDiscoverySortButtonUI();
+
+        panel.querySelector("#fr-discovery-sort").addEventListener("click", () => {
+            state.settings.discoverySortActive = !state.settings.discoverySortActive;
+            saveSettings();
+            updateDiscoverySortButtonUI();
+            renderRows();
+        });
 
         const templatesWrap = panel.querySelector("#fr-templates");
+        const filterInput = panel.querySelector("#fr-filter-word");
+        const filterList = panel.querySelector("#fr-filter-list");
+
+        const renderManualFilterList = () => {
+            filterList.replaceChildren();
+            const words = Array.isArray(state.settings.filterWords) ? state.settings.filterWords : [];
+            for (const word of words) {
+                const chip = document.createElement("span");
+                chip.className = "fr-filter-chip";
+                const label = document.createElement("span");
+                label.textContent = word;
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.textContent = "×";
+                remove.title = `Remove ${word} from the filter`;
+                remove.setAttribute("aria-label", `Remove ${word}`);
+                remove.addEventListener("click", () => {
+                    state.settings.filterWords = state.settings.filterWords.filter((item) => item !== word);
+                    saveSettings();
+                    renderManualFilterList();
+                    state.currentCandidates = processCandidates(
+                        state.accumulatedOccurrences,
+                        state.accumulatedLowercaseEvidence
+                    );
+                    renderRows();
+                });
+                chip.append(label, remove);
+                filterList.appendChild(chip);
+            }
+        };
+
+        const addManualFilterWord = () => {
+            const value = String(filterInput.value || "").trim();
+            const normalized = normalizeManualFilterEntry(value);
+            if (!normalized) return;
+            const existing = new Set(state.settings.filterWords.map(normalizeManualFilterEntry));
+            if (!existing.has(normalized)) {
+                state.settings.filterWords.push(value);
+                saveSettings();
+                renderManualFilterList();
+                state.currentCandidates = processCandidates(
+                    state.accumulatedOccurrences,
+                    state.accumulatedLowercaseEvidence
+                );
+                renderRows();
+            }
+            filterInput.value = "";
+            filterInput.focus();
+        };
+
+        panel.querySelector("#fr-filter-add").addEventListener("click", addManualFilterWord);
+        filterInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                addManualFilterWord();
+            }
+        });
+        renderManualFilterList();
+
         for (const tpl of TEMPLATES) {
             const btn = document.createElement("button");
             btn.type = "button";
@@ -3515,8 +1996,6 @@
                 ensureFoxReplaceFilePicker().click();
             });
         }
-        ensurePanel();
-        runScan(document.body);
     }
 
     if (document.readyState === "loading") {
