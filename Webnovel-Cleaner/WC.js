@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.0.22
+// @version      1.0.26
 // @description  CPS scanner with FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -192,6 +192,71 @@
         "Yet",
         "Your"
     ]);
+    const PRESERVED_TITLE_PATTERNS = [
+        /^young\s+master$/i,
+        /^young\s+lady$/i,
+        /^young\s+miss$/i,
+        /^young\s+lord$/i,
+        /^sect\s+master$/i,
+        /^sect\s+leader$/i,
+        /^guild\s+master$/i,
+        /^pavilion\s+master$/i,
+        /^palace\s+master$/i,
+        /^clan\s+head$/i,
+        /^clan\s+leader$/i,
+        /^family\s+head$/i,
+        /^patriarch$/i,
+        /^matriarch$/i,
+        /^grand\s+elder$/i,
+        /^great\s+elder$/i,
+        /^first\s+elder$/i,
+        /^second\s+elder$/i,
+        /^third\s+elder$/i,
+        /^supreme\s+elder$/i,
+        /^elder$/i,
+        /^master$/i,
+        /^grandmaster$/i,
+        /^lord$/i,
+        /^lady$/i,
+        /^duke$/i,
+        /^duchess$/i,
+        /^count$/i,
+        /^countess$/i,
+        /^marquis$/i,
+        /^baron$/i,
+        /^viscount$/i,
+        /^prince$/i,
+        /^princess$/i,
+        /^emperor$/i,
+        /^empress$/i,
+        /^king$/i,
+        /^queen$/i,
+        /^chief$/i,
+        /^captain$/i,
+        /^commander$/i,
+        /^general$/i,
+        /^director$/i,
+        /^chairman$/i,
+        /^president$/i,
+        /^vice\s+president$/i,
+        /^manager$/i,
+        /^team\s+leader$/i,
+        /^department\s+head$/i,
+        /^professor$/i,
+        /^doctor$/i,
+        /^sir$/i,
+        /^madam$/i,
+        /^senior\s+brother$/i,
+        /^senior\s+sister$/i,
+        /^junior\s+brother$/i,
+        /^junior\s+sister$/i,
+        /^eldest\s+brother$/i,
+        /^eldest\s+sister$/i,
+        /^martial\s+uncle$/i,
+        /^martial\s+aunt$/i,
+        /^daoist$/i,
+        /^venerable$/i
+    ];
     const ABBREVIATIONS = new Set([
         "Mr",
         "Mrs",
@@ -212,11 +277,10 @@
 
     // Centralized mutable state: algorithms and UI read/write the same explicit state object.
     const state = {
-        candidateSortMode: "count-desc",
-        candidateFilterMode: "all",
         settings: loadSettings(),
         currentCandidates: [],
         accumulatedOccurrences: [],
+        accumulatedLowercaseEvidence: new Set(),
         isScanning: false,
         foxReplaceDatabase: loadFoxReplaceDatabase(),
         pageMatchedFoxReplaceRules: [],
@@ -550,6 +614,88 @@
         return knownTokens;
     }
 
+    // ---------------------------------------------------------------------
+    // 1. Scanning and candidate generation (Candidate Scan + Sentence-Start Scan)
+    // ---------------------------------------------------------------------
+    function isSentenceStartPosition(text, startPos) {
+        let i = startPos - 1;
+        while (i >= 0 && /[ \t"'“”‘’(\[{<—–-]/.test(text[i])) {
+            if (text[i] === "\n" || text[i] === "\r") {
+                return true;
+            }
+            i--;
+        }
+        if (i < 0) return true;
+        const ch = text[i];
+        if (ch === "\n" || ch === "\r") {
+            return true;
+        }
+        if (ch === "!" || ch === "?" || ch === "…") {
+            return true;
+        }
+        if (ch === ".") {
+            if (i >= 2 && text.slice(i - 2, i + 1) === "...") {
+                return true;
+            }
+            const beforeDot = text.slice(0, i);
+            const prevWordMatch = beforeDot.match(/([A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+)$/);
+            if (prevWordMatch) {
+                const prevWord = prevWordMatch[1];
+                if (ABBREVIATIONS.has(prevWord) || /^[A-Z]$/.test(prevWord)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function isPreservedTitleOrFormOfAddress(phrase) {
+        const normalized = String(phrase || "")
+            .trim()
+            .replace(/\s+/g, " ");
+        if (!normalized) return false;
+        if (PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(normalized))) {
+            return true;
+        }
+        const tokens = normalized.split(/\s+/);
+        if (tokens.length >= 2) {
+            const firstOne = tokens[0];
+            const firstTwo = `${tokens[0]} ${tokens[1]}`;
+            if (
+                PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(firstOne)) ||
+                PRESERVED_TITLE_PATTERNS.some((rx) => rx.test(firstTwo))
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Separate Sentence-Start / Lowercase-Evidence Scan:
+    // Collects lowercase words/phrases strictly as exclusion evidence (never as candidates).
+    function collectLowercaseEvidence(text, evidenceSet = new Set()) {
+        const snapshot = String(text || "");
+        const lowerRegex = /\b[a-zà-öø-ÿā-ž][a-zà-öø-ÿā-ž'’-]*(?:\s+[a-zà-öø-ÿā-ž][a-zà-öø-ÿā-ž'’-]*){0,2}\b/g;
+        let match;
+        while ((match = lowerRegex.exec(snapshot)) !== null) {
+            const raw = match[0]
+                .trim()
+                .replace(/[’‘]/g, "'")
+                .replace(/(?:'s|s')$/i, "");
+            if (!raw) continue;
+            evidenceSet.add(raw.toLowerCase());
+            for (const part of raw.split(/\s+/)) {
+                const cleaned = part.replace(/(?:'s|s')$/i, "");
+                if (cleaned) {
+                    evidenceSet.add(cleaned.toLowerCase());
+                }
+            }
+        }
+        return evidenceSet;
+    }
+
+    // Primary Candidate Scan: discovers capitalized candidate phrases and tags sentence-start position.
     function extractOccurrences(text, sourceNode = null, options = {}) {
         const occurrences = [];
         const diagnostics = options.diagnostics || null;
@@ -583,11 +729,13 @@
             if (!rejectionReason && phrase.length <= 1) {
                 rejectionReason = "phrase-too-short";
             }
+            const atSentenceStart = isSentenceStartPosition(snapshot, match.index);
             const occurrence = {
                 phrase,
                 sourceNode,
                 startPos: match.index,
                 endPos: match.index + match[1].length,
+                atSentenceStart,
                 accepted: rejectionReason === null,
                 rejectionReason,
                 textSnapshot: snapshot
@@ -606,22 +754,27 @@
         const expanded = String(phrase || "")
             .replace(/[’‘]/g, "'")
             .replace(/(?:[A-ZĀĒĪŌŪ]\.){2,}/g, (match) => match.replace(/\./g, " ").trim());
-        const rawTokens = expanded.replace(/\./g, " ").trim().split(/\s+/).filter(Boolean);
-        return rawTokens.map((original) => ({
-            original,
-            normalized: null,
-            filterDecision: null,
-            filterReason: null,
-            identity: null
-        }));
+        const rawTokens = expanded.trim().split(/\s+/).filter(Boolean);
+        return rawTokens.map((rawToken) => {
+            const base = rawToken.replace(/\.+$/, "");
+            const original = ABBREVIATIONS.has(base) ? `${base}.` : rawToken.replace(/\./g, "");
+            return {
+                original,
+                normalized: null,
+                filterDecision: null,
+                filterReason: null,
+                identity: null
+            };
+        });
     }
 
     function normalizeTokens(tokens, knownTokens) {
         return tokens.map((record) => {
             const normalized = normalizeToken(record.original, knownTokens);
+            const abbreviation = record.original.replace(/\.$/, "");
             return {
                 ...record,
-                normalized
+                normalized: ABBREVIATIONS.has(abbreviation) ? `${normalized}.` : normalized
             };
         });
     }
@@ -703,15 +856,95 @@
             .replace(/[\s-]+/g, "");
     }
 
-    function processCandidates(occurrences) {
+    // ---------------------------------------------------------------------
+    // 2. Sentence-start exclusion & Early rarity filtering
+    // ---------------------------------------------------------------------
+    function hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence) {
+        const lowerPhrase = String(candidate.phrase || "").toLowerCase();
+        if (lowerPhrase && lowercaseEvidence.has(lowerPhrase)) {
+            return true;
+        }
+        const tokens = candidate.normalizedTokens || [];
+        if (tokens.length === 1) {
+            const singleToken = String(tokens[0] || "");
+            const singleLower = singleToken.toLowerCase();
+            if (
+                lowercaseEvidence.has(singleLower) ||
+                All_Words.has(singleToken) ||
+                WORD_FILTER.has(singleToken) ||
+                singleToken.length <= 1
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function isSentenceStartOnlyCandidate(candidate, lowercaseEvidence) {
+        if (isPreservedTitleOrFormOfAddress(candidate.phrase)) {
+            return false;
+        }
+        const occs = candidate.sourceOccurrences || [];
+        if (!occs.length) return false;
+        const hasQualifyingMidSentenceOccurrence = occs.some((occ) => !occ.atSentenceStart);
+        if (hasQualifyingMidSentenceOccurrence) {
+            return false;
+        }
+        return hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence);
+    }
+
+    function applyEarlyRarityFilter(candidates) {
+        if (!candidates.length) return [];
+        const maxCount = candidates.reduce((max, cand) => Math.max(max, cand.phraseCount), 0);
+
+        const candidateTokenSets = candidates.map((cand) => {
+            const set = new Set();
+            for (const tok of cand.normalizedTokens || []) {
+                const lower = String(tok || "")
+                    .trim()
+                    .toLowerCase();
+                if (lower) set.add(lower);
+            }
+            return set;
+        });
+
+        return candidates.filter((cand, idx) => {
+            const count = cand.phraseCount;
+            const isRare = count < 2 || count < maxCount * 0.05;
+            if (!isRare) return true;
+
+            const ownTokens = candidateTokenSets[idx];
+            let hasMatchingToken = false;
+            for (let otherIdx = 0; otherIdx < candidates.length; otherIdx++) {
+                if (otherIdx === idx) continue;
+                const otherTokens = candidateTokenSets[otherIdx];
+                for (const tok of ownTokens) {
+                    if (otherTokens.has(tok)) {
+                        hasMatchingToken = true;
+                        break;
+                    }
+                }
+                if (hasMatchingToken) break;
+            }
+
+            const shouldRemove = isRare && !hasMatchingToken;
+            return !shouldRemove;
+        });
+    }
+
+    function processCandidates(occurrences, lowercaseEvidence = new Set()) {
         const knownTokens = buildKnownTokens(occurrences);
         const phraseMap = new Map();
         for (const occ of occurrences) {
             const phrase = String(occ.phrase || "").trim();
             if (!phrase) continue;
+            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(phrase)) continue;
+
             const tokens = meaningfulTokens(phrase, knownTokens);
             if (!tokens.length) continue;
             const displayPhrase = tokens.join(" ");
+            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(displayPhrase)) continue;
+
             const identityKey = normalizeNameIdentity(displayPhrase);
             if (!phraseMap.has(identityKey)) {
                 phraseMap.set(identityKey, {
@@ -737,8 +970,13 @@
                 candidate.normalizedTokens = tokens;
             }
         }
-        const candidates = [...phraseMap.values()];
-        return sortAndFilterCandidates(calculateCandidateCounts(candidates));
+
+        const nonSentenceStartCandidates = [...phraseMap.values()].filter(
+            (cand) => !isSentenceStartOnlyCandidate(cand, lowercaseEvidence)
+        );
+
+        const countedCandidates = calculateCandidateCounts(nonSentenceStartCandidates);
+        return applyEarlyRarityFilter(countedCandidates);
     }
 
     function calculateCandidateCounts(candidates) {
@@ -753,10 +991,9 @@
         return candidates;
     }
 
-    function sortAndFilterCandidates(candidates) {
-        return [...candidates].sort((a, b) => b.phraseCount - a.phraseCount || a.firstPos - b.firstPos);
-    }
-
+    // ---------------------------------------------------------------------
+    // 4. Regex generation (ASCII-compatible templates + K2 fix + longer-phrase matching)
+    // ---------------------------------------------------------------------
     function generateRegex(phrase, template) {
         const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const boundaryStart = "(?<![a-z])";
@@ -765,11 +1002,15 @@
         const tokenPattern = (token) => {
             const clean = cleanToken(token);
             const base = clean.replace(/\.+$/, "");
-            if (ABBREVIATIONS.has(base)) return escapeRegex(base) + "\\.?";
+            if (ABBREVIATIONS.has(base)) return escapeRegex(base) + "\\.";
             if (/^[A-ZĀĒĪŌŪ]$/.test(base)) return escapeRegex(base) + "\\.?";
             return escapeRegex(base);
         };
-        const koreanTokenPattern = (token) => escapeRegex(cleanToken(token).replace(/\.+$/, "")).replace(/-/g, "[- ]?");
+        const koreanTokenPattern = (token) => {
+            const base = cleanToken(token).replace(/\.+$/, "");
+            const pattern = escapeRegex(base).replace(/-/g, "[- ]?");
+            return ABBREVIATIONS.has(base) ? pattern + "\\." : pattern;
+        };
         const getAlternatives = (token) =>
             token
                 .split("|")
@@ -800,18 +1041,24 @@
                         ...pipeParts.slice(1)
                     ].filter(Boolean);
                     nameTokens = tokens.slice(pipeIndex + 1);
-                } else if (tokens.length >= 3) {
+                } else if (tokens.length >= 4) {
+                    titleAlternatives = [tokens.slice(0, tokens.length - 2).join(" ")];
+                    nameTokens = tokens.slice(tokens.length - 2);
+                } else if (tokens.length === 3) {
                     titleAlternatives = [tokens[0]];
                     nameTokens = tokens.slice(1);
                 }
                 if (titleAlternatives.length && nameTokens.length >= 2) {
-                    const titlePattern = `(?:${titleAlternatives
-                        .map((title) => title.split(/\s+/).map(tokenPattern).join(" "))
-                        .join("|")})`;
+                    const titlePattern =
+                        titleAlternatives.length > 1
+                            ? `(?:${titleAlternatives
+                                  .map((title) => title.split(/\s+/).map(tokenPattern).join(" "))
+                                  .join("|")})`
+                            : titleAlternatives[0].split(/\s+/).map(tokenPattern).join(" ");
                     const surname = buildToken(nameTokens[0], koreanTokenPattern);
                     const givenName = buildToken(nameTokens[nameTokens.length - 1], koreanTokenPattern);
                     generated.push(`(?:${titlePattern} )?(?:${surname} )?${givenName}`);
-                    generated.push(`${titlePattern} ${surname}`);
+                    generated.push(`(?:${titlePattern} )${surname}`);
                 } else if (nameTokens.length === 1) {
                     generated.push(buildToken(nameTokens[0], koreanTokenPattern));
                 } else {
@@ -904,9 +1151,10 @@
         if (!editor || !preview) return;
         preview.value = generateRegex(editor.value, state.settings.template);
     }
-
     // ---------------------------------------------------------------------
-    // FoxReplace matching and discovery helpers
+    // FoxReplace matching:
+    // - Input matching (direct and chain): allows matching within longer phrases without full-string anchors.
+    // - Output matching: requires 100% exact equality.
     // ---------------------------------------------------------------------
     function foxReplaceURLMatches(pattern, url) {
         const value = String(pattern || "").trim();
@@ -977,31 +1225,55 @@
         return rules;
     }
 
-    function getCandidateFoxReplaceTokenCount(candidate, rule, value, useRulePattern) {
-        const phrase = String(candidate.phrase || "").trim();
-        const text = String(value ?? "").trim();
+    function normalizeComparableText(val) {
+        return String(val ?? "")
+            .normalize("NFKC")
+            .replace(/[’‘]/g, "'")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
 
-        if (!phrase || !text) return 0;
+    function countMatchedWordTokens(text) {
+        const matches = String(text || "").match(/[\p{L}\p{N}\p{M}_-]+/gu);
+        return matches ? matches.length : 0;
+    }
+
+    // Input matching: checks whether a rule's input pattern matches within `targetText` (longer phrases allowed).
+    function matchFoxReplaceInput(targetText, rule) {
+        const phrase = normalizeComparableText(targetText);
+        const inputText = String(rule?.input ?? "").trim();
+        if (!phrase || !inputText) return 0;
 
         try {
-            if (useRulePattern && rule.inputType === "regexp") {
-                const flags = rule.caseSensitive === true ? "u" : "iu";
-                const exactRegex = new RegExp(`^(?:${text})$`, flags);
-
-                return exactRegex.test(phrase) ? (phrase.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length : 0;
+            if (rule.inputType === "regexp") {
+                const flags = rule.caseSensitive === true ? "gu" : "giu";
+                const rx = new RegExp(inputText, flags);
+                const found = phrase.match(rx);
+                if (!found || !found.length) return 0;
+                return Math.max(1, countMatchedWordTokens(found[0]));
             }
 
-            const normalize = (val) => String(val).normalize("NFKC").replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
-
-            const left = normalize(phrase);
-            const right = normalize(text);
-
-            const equal = rule.caseSensitive === true ? left === right : left.toLowerCase() === right.toLowerCase();
-
-            return equal ? (phrase.match(/[\p{L}\p{N}\p{M}]+/gu) || []).length : 0;
+            const normalizedInput = normalizeComparableText(inputText);
+            if (!normalizedInput) return 0;
+            const left = rule.caseSensitive === true ? phrase : phrase.toLowerCase();
+            const right = rule.caseSensitive === true ? normalizedInput : normalizedInput.toLowerCase();
+            if (!left.includes(right)) return 0;
+            return Math.max(1, countMatchedWordTokens(right));
         } catch {
             return 0;
         }
+    }
+
+    // Output matching: 100% exact equality required exclusively for output matches.
+    function matchFoxReplaceOutputExact(targetText, rule) {
+        const phrase = normalizeComparableText(targetText);
+        const outputText = normalizeComparableText(rule?.output ?? "");
+        if (!phrase || !outputText) return 0;
+
+        const left = rule.caseSensitive === true ? phrase : phrase.toLowerCase();
+        const right = rule.caseSensitive === true ? outputText : outputText.toLowerCase();
+        if (left !== right) return 0;
+        return Math.max(1, countMatchedWordTokens(phrase));
     }
 
     function getCandidateFoxReplaceMatches(candidate) {
@@ -1010,23 +1282,17 @@
 
         if (!phrase) return [];
 
-        const matchInput = (value, entry) =>
-            getCandidateFoxReplaceTokenCount({ phrase: String(value || "") }, entry.rule, entry.rule.input, true);
-
-        const matchOutput = (value, entry) =>
-            getCandidateFoxReplaceTokenCount({ phrase: String(value || "") }, entry.rule, entry.rule.output, false);
-
         const directMatches = rules
             .map((entry) => ({
                 entry,
-                tokenMatchCount: matchInput(phrase, entry)
+                tokenMatchCount: matchFoxReplaceInput(phrase, entry.rule)
             }))
             .filter((item) => item.tokenMatchCount > 0);
 
         const outputMatches = rules
             .map((entry) => ({
                 entry,
-                tokenMatchCount: matchOutput(phrase, entry)
+                tokenMatchCount: matchFoxReplaceOutputExact(phrase, entry.rule)
             }))
             .filter((item) => item.tokenMatchCount > 0);
 
@@ -1105,7 +1371,7 @@
                 visitedValues.add(replacement);
 
                 for (const nextEntry of rules) {
-                    const tokenCount = matchInput(replacement, nextEntry);
+                    const tokenCount = matchFoxReplaceInput(replacement, nextEntry.rule);
 
                     if (!tokenCount) continue;
 
@@ -1146,6 +1412,9 @@
         );
     }
 
+    // ---------------------------------------------------------------------
+    // 3. Discovery grouping & within-group count sorting
+    // ---------------------------------------------------------------------
     function getDiscoveryCandidates(originalCandidates) {
         if (!originalCandidates.length) return [];
         const candidates = originalCandidates.map((candidate) => ({
@@ -1153,7 +1422,7 @@
             normalizedTokens: [...(candidate.normalizedTokens || [])]
         }));
         const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
-        const compareRoots = (a, b) =>
+        const compareByCountDesc = (a, b) =>
             getCount(b) - getCount(a) ||
             (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
             String(a.phrase || "").localeCompare(String(b.phrase || ""));
@@ -1196,69 +1465,22 @@
             if (!groupsByRoot.has(root)) groupsByRoot.set(root, []);
             groupsByRoot.get(root).push(candidate);
         });
-        const groups = [...groupsByRoot.values()].map((members) => {
-            members.sort(compareRoots);
-            const root = members[0];
-            const discovered = members
-                .slice(1)
-                .sort(
-                    (a, b) =>
-                        (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
-                        getCount(b) - getCount(a) ||
-                        b.normalizedTokens.length - a.normalizedTokens.length ||
-                        String(a.phrase || "").localeCompare(String(b.phrase || ""))
-                );
-            return [root, ...discovered];
-        });
-        groups.sort((a, b) => compareRoots(a[0], b[0]));
-        return groups.flat();
-    }
 
-    function compareRightToLeftAlphabetical(a, b) {
-        const reverseName = (value) =>
-            Array.from(
-                String(value ?? "")
-                    .normalize("NFKC")
-                    .trim()
-            )
-                .reverse()
-                .join("");
-        return reverseName(a).localeCompare(reverseName(b), undefined, {
-            sensitivity: "base",
-            numeric: true
+        const groups = [...groupsByRoot.entries()].map(([familyId, members], idx) => {
+            const sortedMembers = [...members].sort(compareByCountDesc);
+            return sortedMembers.map((member) => ({
+                ...member,
+                familyId: `family-${familyId}-${idx}`
+            }));
         });
+
+        groups.sort((a, b) => compareByCountDesc(a[0], b[0]));
+        return groups.flat();
     }
 
     // ---------------------------------------------------------------------
     // UI rendering and scan orchestration
     // ---------------------------------------------------------------------
-    function updateCycleButtonLabels() {
-        const controls = {
-            "fr-sort-cycle": {
-                label: {
-                    discovery: "Sort: Disc",
-                    "count-desc": "Sort: Count",
-                    "name-rtl": "Sort: Name"
-                }[state.candidateSortMode],
-                title: "Cycle candidate sorting"
-            },
-            "fr-token-filter": {
-                label: {
-                    all: "Tokens: All",
-                    "token-2-plus": "Tokens: 2+",
-                    "single-token": "Tokens: 1"
-                }[state.candidateFilterMode],
-                title: "Cycle token-count filter"
-            }
-        };
-        for (const [id, control] of Object.entries(controls)) {
-            const button = document.getElementById(id);
-            if (!button) continue;
-            button.textContent = control.label;
-            button.title = control.title;
-        }
-    }
-
     function getVisibleFoxReplaceMatches(matches) {
         return matches;
     }
@@ -1266,43 +1488,15 @@
     function renderRows() {
         const tbody = document.getElementById("fr-rows");
         if (!tbody) return;
-        updateCycleButtonLabels();
 
-        let candidates =
-            state.candidateSortMode === "discovery"
-                ? getDiscoveryCandidates(state.currentCandidates)
-                : [...state.currentCandidates];
-        if (state.candidateFilterMode === "token-2-plus") {
-            candidates = candidates.filter(
-                (cand) => Array.isArray(cand.normalizedTokens) && cand.normalizedTokens.length >= 2
-            );
-        } else if (state.candidateFilterMode === "single-token") {
-            candidates = candidates.filter(
-                (cand) => Array.isArray(cand.normalizedTokens) && cand.normalizedTokens.length === 1
-            );
-        }
-        if (state.candidateSortMode !== "discovery") {
-            candidates.sort((a, b) => {
-                switch (state.candidateSortMode) {
-                    case "count-asc":
-                        return a.phraseCount - b.phraseCount;
-                    case "name-rtl":
-                        return compareRightToLeftAlphabetical(
-                            state.settings.edits[a.identityKey] ?? a.phrase,
-                            state.settings.edits[b.identityKey] ?? b.phrase
-                        );
-                    case "count-desc":
-                    default:
-                        return b.phraseCount - a.phraseCount || a.firstPos - b.firstPos;
-                }
-            });
-        }
+        const candidates = getDiscoveryCandidates(state.currentCandidates);
+
         tbody.innerHTML = "";
         if (!candidates.length) {
-            tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:#888;padding:15px;">No candidates found.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#888;padding:15px;">No candidates found.</td></tr>`;
             return;
         }
-        const columns = ["group", "replace", "with", "type", "case", "status"];
+
         const addCell = (row, value, title = "", className = "") => {
             const td = document.createElement("td");
             td.textContent = value == null || value === "" ? "—" : String(value);
@@ -1311,38 +1505,30 @@
             row.appendChild(td);
             return td;
         };
+
+        let lastFamilyId = null;
+        let familyBand = 1;
+
         for (const cand of candidates) {
+            if (cand.familyId !== lastFamilyId) {
+                lastFamilyId = cand.familyId;
+                familyBand = familyBand === 0 ? 1 : 0;
+            }
+            const familyRowClass = familyBand === 0 ? "fr-family-even" : "fr-family-odd";
+
             const name = state.settings.edits[cand.identityKey] ?? cand.phrase;
             const matches = getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
             const expanded = state.expandedCandidateIdentities.has(cand.identityKey);
             const shownMatches = expanded ? matches : matches.slice(0, 1);
             const ruleRows = shownMatches.length ? shownMatches : [null];
+
             ruleRows.forEach((match, ruleRowIndex) => {
                 const tr = document.createElement("tr");
+                tr.className = familyRowClass;
+
                 if (ruleRowIndex === 0) {
-                    addCell(tr, String(cand.firstPos + 1));
                     addCell(tr, String(cand.phraseCount));
-                    const countCell = document.createElement("td");
-                    if (matches.length > 1) {
-                        const countButton = document.createElement("button");
-                        countButton.type = "button";
-                        countButton.textContent = String(matches.length);
-                        countButton.title = expanded ? "Collapse matching rules" : "Expand to show all matching rules";
-                        countButton.setAttribute("aria-expanded", expanded ? "true" : "false");
-                        countButton.addEventListener("click", (event) => {
-                            event.stopPropagation();
-                            if (state.expandedCandidateIdentities.has(cand.identityKey)) {
-                                state.expandedCandidateIdentities.delete(cand.identityKey);
-                            } else {
-                                state.expandedCandidateIdentities.add(cand.identityKey);
-                            }
-                            renderRows();
-                        });
-                        countCell.appendChild(countButton);
-                    } else {
-                        countCell.textContent = String(matches.length);
-                    }
-                    tr.appendChild(countCell);
+
                     const nameCell = document.createElement("td");
                     const nameButton = document.createElement("button");
                     nameButton.type = "button";
@@ -1381,17 +1567,43 @@
                     });
                     nameCell.appendChild(nameButton);
                     tr.appendChild(nameCell);
+
+                    const rulesCell = document.createElement("td");
+                    if (matches.length > 1) {
+                        const countButton = document.createElement("button");
+                        countButton.type = "button";
+                        countButton.textContent = String(matches.length);
+                        countButton.title = expanded ? "Collapse matching rules" : "Expand to show all matching rules";
+                        countButton.setAttribute("aria-expanded", expanded ? "true" : "false");
+                        countButton.addEventListener("click", (event) => {
+                            event.stopPropagation();
+                            if (state.expandedCandidateIdentities.has(cand.identityKey)) {
+                                state.expandedCandidateIdentities.delete(cand.identityKey);
+                            } else {
+                                state.expandedCandidateIdentities.add(cand.identityKey);
+                            }
+                            renderRows();
+                        });
+                        rulesCell.appendChild(countButton);
+                    } else {
+                        rulesCell.textContent = "";
+                    }
+                    tr.appendChild(rulesCell);
                 } else {
                     addCell(tr, "");
-                    addCell(tr, "");
-                    addCell(tr, "");
                     addCell(tr, "↳");
+                    const emptyRulesCell = document.createElement("td");
+                    emptyRulesCell.textContent = "";
+                    tr.appendChild(emptyRulesCell);
                 }
+
                 if (match) {
                     const rule = match.rule;
                     const type = rule.inputType === "regexp" ? "Rx" : rule.inputType === "wholewords" ? "Ww" : "Tx";
-                    addCell(tr, match.groupName, match.groupName, "fr-rule-text");
-                    const regexCell = addCell(tr, "", "", "fr-replace-text");
+                    addCell(tr, match.groupName, match.groupName, "fr-group-cell");
+                    const regexCell = document.createElement("td");
+                    regexCell.className = "fr-replace-text";
+                    tr.appendChild(regexCell);
                     const regexButton = document.createElement("button");
                     regexButton.type = "button";
                     regexButton.textContent = rule.input;
@@ -1420,7 +1632,14 @@
                     statusCell.style.textAlign = "center";
                     tr.appendChild(statusCell);
                 } else {
-                    columns.forEach(() => addCell(tr, ""));
+                    addCell(tr, "", "", "fr-group-cell");
+                    const emptyReplaceCell = document.createElement("td");
+                    emptyReplaceCell.className = "fr-replace-text";
+                    tr.appendChild(emptyReplaceCell);
+                    addCell(tr, "");
+                    addCell(tr, "");
+                    addCell(tr, "");
+                    addCell(tr, "");
                 }
                 tbody.appendChild(tr);
             });
@@ -1428,7 +1647,7 @@
     }
 
     function renderAccumulatedScan() {
-        state.currentCandidates = processCandidates(state.accumulatedOccurrences);
+        state.currentCandidates = processCandidates(state.accumulatedOccurrences, state.accumulatedLowercaseEvidence);
         state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
         renderRows();
     }
@@ -1466,6 +1685,8 @@
             const newOccurrences = [];
 
             for (const run of extracted.segments) {
+                collectLowercaseEvidence(run.text, state.accumulatedLowercaseEvidence);
+
                 const runNodes = run.segments.map((segment) => segment.node);
                 const occurrences = extractRunOccurrences(run);
                 for (const occurrence of occurrences) {
@@ -1546,6 +1767,11 @@
                 background: #101216;
                 color: #e8eaf0;
                 font: 12px/1.2 Arial, sans-serif;
+            }
+            #${PANEL_ID} .fr-discovery-sort-btn {
+                border-color: #6b7280;
+                background: #1e2430;
+                color: #c7d2fe;
             }
             #${PANEL_ID} button,
             #${PANEL_ID} select {
@@ -1629,6 +1855,20 @@
                 color: #b8beca;
                 font-size: 11px;
             }
+            #${PANEL_ID} tbody tr.fr-family-even {
+                background: #1c1e22;
+            }
+            #${PANEL_ID} tbody tr.fr-family-odd {
+                background: #252830;
+            }
+            #${PANEL_ID} th.fr-group-col,
+            #${PANEL_ID} td.fr-group-cell {
+                max-width: 200px;
+                width: 200px;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
             #${PANEL_ID} .fr-replace-text button {
                 display: inline-block !important;
                 max-width: 280px !important;
@@ -1664,10 +1904,9 @@
                     ).join("")}
                 </select>
             </label>
+            <button id="fr-discovery-sort" class="fr-discovery-sort-btn" type="button" title="Discovery grouping and within-group count sort active">Discovery Sort</button>
             <button id="fr-scan" title="Scan the page">🔍</button>
             <button id="fr-import-json" type="button" title="Import FoxReplace JSON">JSON</button>
-            <button id="fr-sort-cycle" title="Cycle candidate sorting">Sort: Count</button>
-            <button id="fr-token-filter" title="Cycle token-count filter">Tokens: All</button>
             <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
@@ -1686,11 +1925,10 @@
             <table id="fr-table">
                 <thead>
                     <tr>
-                        <th>P</th>
                         <th>Ct</th>
-                        <th>Rules</th>
                         <th>Name</th>
-                        <th>Group</th>
+                        <th>R</th>
+                        <th class="fr-group-col">Group</th>
                         <th>Replace</th>
                         <th>With</th>
                         <th>Ty</th>
@@ -1734,6 +1972,10 @@
             updateRegexPreview();
         });
 
+        panel.querySelector("#fr-discovery-sort").addEventListener("click", () => {
+            renderRows();
+        });
+
         panel.querySelector("#fr-regex-preview-copy").addEventListener("click", async () => {
             const preview = document.getElementById("fr-regex-preview");
             const text = preview?.value || "";
@@ -1767,22 +2009,9 @@
         panel.querySelector("#fr-scan").addEventListener("click", runScan);
         panel.querySelector("#fr-import-json").addEventListener("click", importFoxReplaceJSON);
 
-        panel.querySelector("#fr-sort-cycle").addEventListener("click", () => {
-            const modes = ["discovery", "count-desc", "name-rtl"];
-            const index = modes.indexOf(state.candidateSortMode);
-            state.candidateSortMode = modes[(index + 1) % modes.length];
-            renderRows();
-        });
-
-        panel.querySelector("#fr-token-filter").addEventListener("click", () => {
-            const modes = ["all", "token-2-plus", "single-token"];
-            const index = modes.indexOf(state.candidateFilterMode);
-            state.candidateFilterMode = modes[(index + 1) % modes.length];
-            renderRows();
-        });
-
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
+            state.accumulatedLowercaseEvidence = new Set();
             state.currentCandidates = [];
             renderRows();
         });
@@ -1838,7 +2067,6 @@
             { signal: dragController.signal }
         );
 
-        updateCycleButtonLabels();
         updateRegexPreview();
         runScan();
     }
