@@ -1,24 +1,156 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.0.35
+// @version      1.0.36
 // @description  CPS scanner with FoxReplace rule matching.
 // @match        *://*/*
-// @downloadURL  https://github.com/GoroFourArms/GoroFourArms/raw/refs/heads/main/Webnovel-Cleaner/WC.js
-// @updateURL    https://github.com/GoroFourArms/GoroFourArms/raw/refs/heads/main/Webnovel-Cleaner/WC.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
 // ==/UserScript==
-
 (function () {
     "use strict";
-
-    const STORAGE_KEY = "CPS_settings_v1";
-    const FOXREPLACE_DB_KEY = "WNC_foxreplace_db_v1";
-    const PANEL_ID = "CPS-panel";
-
+    const STORE_KEY = "frScanner.settings";
+    const MODERN_STORE_KEY = "CPS_settings_v1";
+    const FOXREPLACE_STORE_KEY = "WNC_FOXREPLACE_DB_V1";
+    const MODERN_FOXREPLACE_STORE_KEY = "WNC_foxreplace_db_v1";
+    const PANEL_ID = "fr-scanner-panel";
+    const STYLE_ID = "fr-scanner-style";
+    const EXCLUDED_TAGS = new Set([
+        "SCRIPT",
+        "STYLE",
+        "NOSCRIPT",
+        "TEMPLATE",
+        "SVG",
+        "CANVAS",
+        "IFRAME",
+        "NAV",
+        "FOOTER",
+        "HEADER",
+        "ASIDE",
+        "BUTTON",
+        "INPUT",
+        "TEXTAREA",
+        "SELECT",
+        "OPTION"
+    ]);
+    const BLOCK_TAGS = new Set([
+        "ADDRESS",
+        "ARTICLE",
+        "BLOCKQUOTE",
+        "BR",
+        "DD",
+        "DIV",
+        "DL",
+        "DT",
+        "FIGCAPTION",
+        "FIGURE",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "H5",
+        "H6",
+        "LI",
+        "MAIN",
+        "P",
+        "PRE",
+        "SECTION",
+        "TD",
+        "TH",
+        "TR"
+    ]);
+    const NON_CHAPTER_SELECTOR = [
+        "script",
+        "style",
+        "noscript",
+        "nav",
+        "footer",
+        "aside",
+        "form",
+        "button",
+        "input",
+        "select",
+        "textarea",
+        '[role="navigation"]',
+        '[role="menu"]',
+        '[role="dialog"]',
+        ".comments",
+        "#comments",
+        ".comment-section",
+        ".chapter-nav",
+        ".chapter-navigation",
+        ".pagination",
+        ".advertisement",
+        ".ads"
+    ].join(",");
+    const PRESERVED_TITLE_PATTERNS = [
+        /^young\s+master$/i,
+        /^young\s+lady$/i,
+        /^young\s+miss$/i,
+        /^young\s+lord$/i,
+        /^sect\s+master$/i,
+        /^sect\s+leader$/i,
+        /^guild\s+master$/i,
+        /^pavilion\s+master$/i,
+        /^palace\s+master$/i,
+        /^clan\s+head$/i,
+        /^clan\s+leader$/i,
+        /^family\s+head$/i,
+        /^patriarch$/i,
+        /^matriarch$/i,
+        /^grand\s+elder$/i,
+        /^great\s+elder$/i,
+        /^first\s+elder$/i,
+        /^second\s+elder$/i,
+        /^third\s+elder$/i,
+        /^supreme\s+elder$/i,
+        /^elder$/i,
+        /^master$/i,
+        /^grandmaster$/i,
+        /^lord$/i,
+        /^lady$/i,
+        /^duke$/i,
+        /^duchess$/i,
+        /^count$/i,
+        /^countess$/i,
+        /^marquis$/i,
+        /^baron$/i,
+        /^viscount$/i,
+        /^prince$/i,
+        /^princess$/i,
+        /^emperor$/i,
+        /^empress$/i,
+        /^king$/i,
+        /^queen$/i,
+        /^chief$/i,
+        /^captain$/i,
+        /^commander$/i,
+        /^general$/i,
+        /^director$/i,
+        /^chairman$/i,
+        /^president$/i,
+        /^vice\s+president$/i,
+        /^manager$/i,
+        /^team\s+leader$/i,
+        /^department\s+head$/i,
+        /^professor$/i,
+        /^doctor$/i,
+        /^sir$/i,
+        /^madam$/i,
+        /^senior\s+brother$/i,
+        /^senior\s+sister$/i,
+        /^junior\s+brother$/i,
+        /^junior\s+sister$/i,
+        /^eldest\s+brother$/i,
+        /^eldest\s+sister$/i,
+        /^martial\s+uncle$/i,
+        /^martial\s+aunt$/i,
+        /^daoist$/i,
+        /^venerable$/i
+    ];
+    const STRUCTURAL_CONNECTORS = new Set(["of", "the"]);
     const ABBREVIATIONS = new Set([
         "Mr",
         "Mrs",
@@ -37,141 +169,6 @@
     ]);
     const TEMPLATES = ["Other", "Korean", "K2", "Japanese", "Japanese 2"];
 
-    function loadSettings() {
-        try {
-            const raw =
-                typeof GM_getValue === "function" ? GM_getValue(STORAGE_KEY, null) : localStorage.getItem(STORAGE_KEY);
-            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-            const src = parsed && typeof parsed === "object" ? parsed : {};
-            return {
-                activeTemplate: typeof src.activeTemplate === "string" ? src.activeTemplate : "Other",
-                minimized: Boolean(src.minimized),
-                discoverySortActive: src.discoverySortActive !== false,
-                filterWords: Array.isArray(src.filterWords)
-                    ? [
-                          ...new Set(
-                              src.filterWords
-                                  .filter((word) => typeof word === "string")
-                                  .map((word) => word.trim())
-                                  .filter(Boolean)
-                          )
-                      ]
-                    : [],
-                edits: src.edits && typeof src.edits === "object" ? src.edits : {},
-                panelPos:
-                    src.panelPos && typeof src.panelPos === "object" ? src.panelPos : { top: 24, right: 24, left: null }
-            };
-        } catch {
-            return {
-                activeTemplate: "Other",
-                minimized: false,
-                discoverySortActive: true,
-                filterWords: [],
-                edits: {},
-                panelPos: { top: 24, right: 24, left: null }
-            };
-        }
-    }
-
-    function saveSettings() {
-        try {
-            const serialized = JSON.stringify(state.settings);
-            if (typeof GM_setValue === "function") GM_setValue(STORAGE_KEY, serialized);
-            else localStorage.setItem(STORAGE_KEY, serialized);
-        } catch (error) {
-            console.warn("[WNC] Failed to save settings:", error);
-        }
-    }
-
-    function normalizeFoxReplaceDatabase(raw) {
-        const source = raw && typeof raw === "object" ? raw : {};
-        const groupsSource = Array.isArray(source.groups)
-            ? source.groups
-            : Array.isArray(source.data)
-              ? source.data
-              : Array.isArray(source)
-                ? source
-                : [];
-        const groups = groupsSource
-            .filter((group) => group && typeof group === "object")
-            .map((group, idx) => {
-                const rulesSource = Array.isArray(group.substitutions)
-                    ? group.substitutions
-                    : Array.isArray(group.rules)
-                      ? group.rules
-                      : [];
-                const substitutions = rulesSource
-                    .filter((rule) => rule && typeof rule === "object" && typeof rule.input === "string")
-                    .map((rule) => {
-                        const rawType = String(rule.inputType ?? rule.type ?? "text").toLowerCase();
-                        const inputType =
-                            rawType === "regexp" || rawType === "regex"
-                                ? "regexp"
-                                : rawType === "wholewords" || rawType === "wholeword" || rawType === "word"
-                                  ? "wholewords"
-                                  : "text";
-                        return {
-                            name: typeof rule.name === "string" ? rule.name : "",
-                            inputType,
-                            input: rule.input,
-                            output: typeof rule.output === "string" ? rule.output : "",
-                            caseSensitive: Boolean(rule.caseSensitive),
-                            enabled: rule.enabled !== false
-                        };
-                    });
-                const urls = Array.isArray(group.urls)
-                    ? group.urls.filter((u) => typeof u === "string")
-                    : typeof group.url === "string" && group.url
-                      ? [group.url]
-                      : [];
-                return {
-                    name:
-                        typeof group.name === "string" && group.name
-                            ? group.name
-                            : typeof group.title === "string" && group.title
-                              ? group.title
-                              : `Group ${idx + 1}`,
-                    enabled: group.enabled !== false,
-                    urls,
-                    substitutions
-                };
-            });
-        return {
-            version: 1,
-            importedAt: typeof source.importedAt === "string" ? source.importedAt : null,
-            groups
-        };
-    }
-
-    function loadFoxReplaceDatabase() {
-        try {
-            const raw =
-                typeof GM_getValue === "function"
-                    ? GM_getValue(FOXREPLACE_DB_KEY, null)
-                    : localStorage.getItem(FOXREPLACE_DB_KEY);
-            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-            return normalizeFoxReplaceDatabase(parsed);
-        } catch {
-            return { version: 1, importedAt: null, groups: [] };
-        }
-    }
-
-    function saveFoxReplaceDatabase(db) {
-        const normalized = normalizeFoxReplaceDatabase({
-            ...db,
-            importedAt: new Date().toISOString()
-        });
-        state.foxReplaceDatabase = normalized;
-        try {
-            const serialized = JSON.stringify(normalized);
-            if (typeof GM_setValue === "function") GM_setValue(FOXREPLACE_DB_KEY, serialized);
-            else localStorage.setItem(FOXREPLACE_DB_KEY, serialized);
-        } catch (error) {
-            console.warn("[WNC] Failed to save FoxReplace database:", error);
-        }
-        return normalized;
-    }
-
     // Centralized mutable state: algorithms and UI read/write the same explicit state object.
     const state = {
         settings: loadSettings(),
@@ -184,203 +181,622 @@
         pageMatchedFoxReplaceRules: [],
         foxReplaceFilePicker: null,
         expandedCandidateIdentities: new Set(),
-        dragController: null
+        selectedCandidateIdentity: null,
+        dragController: null,
+        renderVersion: 0
     };
+    const scannedNodeIds = new WeakMap();
+    let nextScannedNodeId = 1;
 
-    function wildcardPatternToRegExp(pattern) {
-        const escaped = String(pattern || "")
-            .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-            .replace(/\\\*/g, ".*")
-            .replace(/\\\?/g, ".");
-        return new RegExp(`^${escaped}$`, "i");
-    }
-
-    function foxReplaceURLMatches(pattern, href) {
-        const trimmed = String(pattern || "").trim();
-        if (!trimmed) return true;
-        if (trimmed.startsWith("/") && trimmed.lastIndexOf("/") > 0) {
-            const lastSlash = trimmed.lastIndexOf("/");
-            const body = trimmed.slice(1, lastSlash);
-            const flags = trimmed.slice(lastSlash + 1) || "i";
+    // ---------------------------------------------------------------------
+    // Storage and persistent settings
+    // ---------------------------------------------------------------------
+    function parseStoredValue(raw) {
+        if (typeof raw === "string") {
             try {
-                return new RegExp(body, flags).test(href);
+                return JSON.parse(raw);
             } catch {
-                return false;
+                return null;
             }
         }
-        if (trimmed.includes("://") || trimmed.includes("*")) {
-            return wildcardPatternToRegExp(trimmed).test(href);
+        return raw && typeof raw === "object" ? raw : null;
+    }
+
+    function readStoredValue(key) {
+        try {
+            if (typeof GM_getValue === "function") {
+                const value = GM_getValue(key, null);
+                if (value !== null && value !== undefined) return parseStoredValue(value);
+            }
+        } catch (error) {
+            console.warn(`[WNC] Could not read ${key} from userscript storage:`, error);
         }
         try {
-            const parsed = new URL(href);
-            return parsed.hostname === trimmed || parsed.hostname.endsWith(`.${trimmed}`) || href.includes(trimmed);
+            return parseStoredValue(localStorage.getItem(key));
         } catch {
-            return href.includes(trimmed);
+            return null;
         }
     }
 
-    function getPageMatchedFoxReplaceRules() {
-        const db = state.foxReplaceDatabase || { groups: [] };
-        const href = typeof location !== "undefined" && location.href ? location.href : "";
-        const entries = [];
-        (db.groups || []).forEach((group, groupIndex) => {
-            if (!group || group.enabled === false) return;
-            const urls = Array.isArray(group.urls) ? group.urls : [];
-            const siteMatches = urls.length === 0 || urls.some((pat) => foxReplaceURLMatches(pat, href));
-            (group.substitutions || []).forEach((rule, ruleIndex) => {
-                if (!rule || rule.enabled === false || typeof rule.input !== "string") return;
-                entries.push({
-                    ruleId: `${groupIndex}:${ruleIndex}:${rule.inputType}:${rule.input}:${rule.output}`,
-                    groupName: group.name,
-                    groupIndex,
-                    ruleIndex,
-                    siteMatches,
-                    rule
-                });
-            });
-        });
-        return entries;
-    }
-
-    function isNodeVisible(node) {
-        const el = node && node.nodeType === Node.ELEMENT_NODE ? node : node && node.parentElement;
-        if (!el || !el.isConnected) return false;
-        const style = getComputedStyle(el);
-        if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) {
-            return false;
-        }
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-    }
-
-    function isIgnoredElement(el) {
-        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-        if (el.id === PANEL_ID || el.closest(`#${PANEL_ID}`)) return true;
-        if (
-            el.closest("script, style, noscript, textarea, input, select, option, code, pre, svg, canvas, video, audio")
-        ) {
-            return true;
-        }
-        return Boolean(el.closest('[contenteditable="true"], [role="textbox"]'));
-    }
-
-    function isBlockBoundaryElement(el) {
-        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-        if (
-            /^(BR|HR|P|DIV|SECTION|ARTICLE|HEADER|FOOTER|ASIDE|MAIN|NAV|LI|UL|OL|BLOCKQUOTE|PRE|H[1-6]|TABLE|THEAD|TBODY|TR|TD|TH|CAPTION|FIGURE|FIGCAPTION)$/i.test(
-                el.tagName
-            )
-        ) {
-            return true;
-        }
-        const display = getComputedStyle(el).display;
-        return display === "block" || display === "list-item" || display === "table-row" || display === "table-cell";
-    }
-
-    function collectVisibleTextSegments(root = document.body) {
-        const segments = [];
-        if (!root) return segments;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-            if (!node.nodeValue || !node.nodeValue.trim()) continue;
-            if (isIgnoredElement(node.parentElement)) continue;
-            if (!isNodeVisible(node)) continue;
-            segments.push({ node, text: node.nodeValue });
-        }
-        return segments;
-    }
-
-    function buildTextRuns(segments) {
-        const runs = [];
-        let currentText = "";
-        let currentSegments = [];
-        let lastNode = null;
-
-        const flush = () => {
-            if (currentSegments.length > 0 && currentText.trim()) {
-                runs.push({
-                    text: currentText,
-                    segments: currentSegments
-                });
-            }
-            currentText = "";
-            currentSegments = [];
+    function loadSettings() {
+        const legacy = readStoredValue(STORE_KEY) || {};
+        const modern = readStoredValue(MODERN_STORE_KEY) || {};
+        const modernPosition = modern.panelPos && typeof modern.panelPos === "object" ? modern.panelPos : {};
+        const manualEntries = [
+            ...(Array.isArray(legacy.manualExclusions) ? legacy.manualExclusions : []),
+            ...(Array.isArray(legacy.filterWords) ? legacy.filterWords : []),
+            ...(Array.isArray(modern.manualExclusions) ? modern.manualExclusions : []),
+            ...(Array.isArray(modern.filterWords) ? modern.filterWords : [])
+        ];
+        const panelSize = modern.panelSize && typeof modern.panelSize === "object" ? modern.panelSize : {};
+        const modernRightPanelWidth =
+            Number.isFinite(panelSize.width) && panelSize.width >= 560 ? panelSize.width : 560;
+        const modernRightX =
+            Number.isFinite(modernPosition.right) && typeof window !== "undefined" && Number.isFinite(window.innerWidth)
+                ? Math.max(0, window.innerWidth - modernPosition.right - modernRightPanelWidth)
+                : null;
+        const edits = {
+            ...(legacy.edits && typeof legacy.edits === "object" && !Array.isArray(legacy.edits) ? legacy.edits : {}),
+            ...(modern.edits && typeof modern.edits === "object" && !Array.isArray(modern.edits) ? modern.edits : {})
         };
-
-        const hasBlockBoundaryBetween = (prevNode, nextNode) => {
-            if (!prevNode || !nextNode) return false;
-            let anc = prevNode.parentElement;
-            while (anc && anc !== document.body) {
-                if (isBlockBoundaryElement(anc) && !anc.contains(nextNode)) {
-                    let cur = anc;
-                    while (cur && cur.parentElement && !cur.parentElement.contains(nextNode)) {
-                        if (isBlockBoundaryElement(cur.parentElement)) return true;
-                        cur = cur.parentElement;
-                    }
-                    return true;
-                }
-                anc = anc.parentElement;
-            }
-            return false;
-        };
-
-        for (const seg of segments) {
-            if (lastNode && hasBlockBoundaryBetween(lastNode, seg.node)) {
-                flush();
-            }
-            currentText += seg.text;
-            currentSegments.push(seg);
-            lastNode = seg.node;
-        }
-        flush();
-        return runs;
-    }
-
-    function extractPageTextSegments(root = document.body) {
-        const rawSegments = collectVisibleTextSegments(root);
-        const segments = buildTextRuns(rawSegments);
         return {
-            segments,
-            text: segments.map((s) => s.text).join("\n")
+            x: Number.isFinite(modern.x)
+                ? modern.x
+                : Number.isFinite(modernPosition.left)
+                  ? modernPosition.left
+                  : Number.isFinite(modernRightX)
+                    ? modernRightX
+                    : Number.isFinite(legacy.x)
+                      ? legacy.x
+                      : 20,
+            y: Number.isFinite(modern.y)
+                ? modern.y
+                : Number.isFinite(modernPosition.top)
+                  ? modernPosition.top
+                  : Number.isFinite(legacy.y)
+                    ? legacy.y
+                    : 20,
+            template: TEMPLATES.includes(modern.activeTemplate)
+                ? modern.activeTemplate
+                : TEMPLATES.includes(legacy.template)
+                  ? legacy.template
+                  : "Other",
+            minimized: Boolean(modern.minimized),
+            discoverySortActive: modern.discoverySortActive !== false,
+            edits,
+            manualExclusions: [
+                ...new Set(
+                    manualEntries
+                        .filter((item) => typeof item === "string")
+                        .map((item) => item.trim())
+                        .filter(Boolean)
+                )
+            ],
+            panelSize: {
+                width: Number.isFinite(panelSize.width) && panelSize.width >= 560 ? panelSize.width : null,
+                height: Number.isFinite(panelSize.height) && panelSize.height >= 300 ? panelSize.height : null
+            }
         };
     }
 
-    function endsWithSentenceBoundary(text) {
-        const trimmed = String(text || "").replace(/[ \t"'“”‘’)\]}—–-]+$/, "");
-        if (!trimmed) return false;
-        const lastCh = trimmed[trimmed.length - 1];
-        if (lastCh === "\n" || lastCh === "\r" || lastCh === "!" || lastCh === "?" || lastCh === "…") {
-            return true;
+    function saveSettings() {
+        const settings = state.settings;
+        const modern = {
+            activeTemplate: settings.template,
+            minimized: Boolean(settings.minimized),
+            discoverySortActive: settings.discoverySortActive !== false,
+            manualExclusions: [...(settings.manualExclusions || [])],
+            filterWords: [...(settings.manualExclusions || [])],
+            edits: { ...(settings.edits || {}) },
+            panelPos: { top: settings.y, left: settings.x, right: null },
+            panelSize: { ...(settings.panelSize || {}) }
+        };
+        const legacy = {
+            x: settings.x,
+            y: settings.y,
+            template: settings.template,
+            edits: { ...(settings.edits || {}) },
+            manualExclusions: [...(settings.manualExclusions || [])],
+            filterWords: [...(settings.manualExclusions || [])]
+        };
+        try {
+            if (typeof GM_setValue === "function") {
+                for (const [key, value] of [
+                    [MODERN_STORE_KEY, JSON.stringify(modern)],
+                    [STORE_KEY, legacy]
+                ]) {
+                    try {
+                        Promise.resolve(GM_setValue(key, value)).catch((error) =>
+                            console.warn(`[WNC] Settings save failed for ${key}:`, error)
+                        );
+                    } catch (error) {
+                        console.warn(`[WNC] Settings save failed for ${key}:`, error);
+                    }
+                }
+            } else {
+                localStorage.setItem(MODERN_STORE_KEY, JSON.stringify(modern));
+                localStorage.setItem(STORE_KEY, JSON.stringify(legacy));
+            }
+        } catch (error) {
+            console.warn("[WNC] Settings save failed:", error);
         }
-        if (lastCh === ".") {
-            if (trimmed.endsWith("...")) return true;
-            const beforeDot = trimmed.slice(0, -1);
-            const prevWordMatch = beforeDot.match(/([\p{L}]+)$/u);
-            if (prevWordMatch) {
-                const prevWord = prevWordMatch[1];
-                if (ABBREVIATIONS.has(prevWord) || /^[A-Z]$/.test(prevWord)) {
-                    return false;
+    }
+
+    function createEmptyFoxReplaceDatabase() {
+        return { version: 1, groups: [], importedAt: null };
+    }
+
+    function validateFoxReplaceJSON(data, options = {}) {
+        const source = Array.isArray(data) ? { groups: data } : data;
+        if (!source || typeof source !== "object" || Array.isArray(source)) {
+            throw new Error("Invalid FoxReplace JSON root. Expected an object containing groups.");
+        }
+        const rawGroups =
+            Array.isArray(source.groups) && source.groups.length
+                ? source.groups
+                : Array.isArray(source.substitutionGroups) && source.substitutionGroups.length
+                  ? source.substitutionGroups
+                  : Array.isArray(source.data) && source.data.length
+                    ? source.data
+                    : Array.isArray(source.groups)
+                      ? source.groups
+                      : Array.isArray(source.substitutionGroups)
+                        ? source.substitutionGroups
+                        : Array.isArray(source.data)
+                          ? source.data
+                          : null;
+        if (!rawGroups) throw new Error("Missing groups array in FoxReplace JSON.");
+
+        const groups = rawGroups.map((rawGroup, groupIndex) => {
+            if (!rawGroup || typeof rawGroup !== "object" || Array.isArray(rawGroup)) {
+                throw new Error(`Invalid FoxReplace group at index ${groupIndex}.`);
+            }
+            const rawRules =
+                Array.isArray(rawGroup.substitutions) && rawGroup.substitutions.length
+                    ? rawGroup.substitutions
+                    : Array.isArray(rawGroup.rules)
+                      ? rawGroup.rules
+                      : Array.isArray(rawGroup.substitutions)
+                        ? rawGroup.substitutions
+                        : [];
+            if (options.strictRegex === true) {
+                rawRules.forEach((rule, ruleIndex) => {
+                    if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+                        throw new Error(`Invalid FoxReplace rule in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
+                    }
+                    const input = [rule.input, rule.find, rule.search].find(
+                        (value) => typeof value === "string" && value.trim()
+                    );
+                    if (typeof input !== "string") {
+                        throw new Error(`Missing rule input in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
+                    }
+                });
+            }
+            const substitutions = rawRules
+                .filter((rule) => rule && typeof rule === "object" && !Array.isArray(rule))
+                .map((rule) => {
+                    const inputValue = [rule.input, rule.find, rule.search].find(
+                        (value) => typeof value === "string" && value.trim()
+                    );
+                    if (typeof inputValue !== "string") return null;
+                    const outputValue =
+                        typeof rule.output === "string"
+                            ? rule.output
+                            : typeof rule.replace === "string"
+                              ? rule.replace
+                              : "";
+                    const rawType = String(rule.inputType ?? rule.type ?? "").toLowerCase();
+                    let inputType = "text";
+                    if (["regexp", "regex"].includes(rawType) || rule.regex === true || rule.isRegex === true) {
+                        inputType = "regexp";
+                    } else if (["wholewords", "wholeword", "word"].includes(rawType) || rule.wholeWords === true) {
+                        inputType = "wholewords";
+                    } else if (["text", "plain", "string"].includes(rawType)) {
+                        inputType = "text";
+                    }
+                    const normalizedRule = {
+                        ...rule,
+                        input: inputValue,
+                        output: outputValue,
+                        inputType,
+                        enabled: rule.enabled !== false,
+                        caseSensitive: Boolean(rule.caseSensitive)
+                    };
+                    if (options.strictRegex === true && normalizedRule.enabled && inputType === "regexp") {
+                        try {
+                            compileFoxReplaceRule(normalizedRule);
+                        } catch (error) {
+                            throw new Error(`Invalid regular expression in group ${groupIndex + 1}: ${error.message}`);
+                        }
+                    }
+                    return normalizedRule;
+                })
+                .filter(Boolean);
+            const rawUrls =
+                Array.isArray(rawGroup.urls) && rawGroup.urls.length
+                    ? rawGroup.urls
+                    : Array.isArray(rawGroup.sites)
+                      ? rawGroup.sites
+                      : typeof rawGroup.url === "string"
+                        ? [rawGroup.url]
+                        : Array.isArray(rawGroup.urls)
+                          ? rawGroup.urls
+                          : [];
+            const urls = rawUrls.map((url) => String(url || "").trim()).filter(Boolean);
+            return {
+                ...rawGroup,
+                name:
+                    typeof rawGroup.name === "string" && rawGroup.name
+                        ? rawGroup.name
+                        : typeof rawGroup.title === "string" && rawGroup.title
+                          ? rawGroup.title
+                          : `Group ${groupIndex + 1}`,
+                enabled: rawGroup.enabled !== false,
+                urls,
+                substitutions
+            };
+        });
+        return {
+            ...source,
+            version: Number.isFinite(Number(source.version)) ? Number(source.version) : 1,
+            importedAt: typeof source.importedAt === "string" ? source.importedAt : null,
+            importMode: typeof source.importMode === "string" ? source.importMode : null,
+            groups
+        };
+    }
+
+    function getFoxReplaceRuleCount(database) {
+        return (database?.groups || []).reduce((total, group) => total + (group.substitutions?.length || 0), 0);
+    }
+
+    function mergeFoxReplaceDatabases(first, second) {
+        const mergedGroups = [
+            ...(first?.groups || []).map((group) => ({ ...group, substitutions: [...(group.substitutions || [])] }))
+        ];
+        for (const group of second?.groups || []) {
+            const signature = `${String(group.id ?? group.uuid ?? "").toLowerCase()}|${String(group.name || "").toLowerCase()}|${(
+                group.urls || []
+            )
+                .map((url) => String(url).toLowerCase())
+                .sort()
+                .join(";")}`;
+            const existing = mergedGroups.find((candidate) => {
+                const candidateSignature = `${String(candidate.id ?? candidate.uuid ?? "").toLowerCase()}|${String(candidate.name || "").toLowerCase()}|${(
+                    candidate.urls || []
+                )
+                    .map((url) => String(url).toLowerCase())
+                    .sort()
+                    .join(";")}`;
+                return candidateSignature === signature;
+            });
+            if (!existing) {
+                mergedGroups.push({ ...group, substitutions: [...(group.substitutions || [])] });
+                continue;
+            }
+            for (const [key, value] of Object.entries(group)) {
+                if (existing[key] === undefined) existing[key] = value;
+            }
+            const ruleSignatures = new Set(existing.substitutions.map((rule) => JSON.stringify(rule)));
+            for (const rule of group.substitutions || []) {
+                const ruleSignature = JSON.stringify(rule);
+                if (!ruleSignatures.has(ruleSignature)) {
+                    existing.substitutions.push(rule);
+                    ruleSignatures.add(ruleSignature);
                 }
             }
+        }
+        return {
+            version: 1,
+            importedAt: first?.importedAt || second?.importedAt || null,
+            importMode: null,
+            groups: mergedGroups
+        };
+    }
+
+    function loadFoxReplaceDatabase() {
+        const legacyRaw = readStoredValue(FOXREPLACE_STORE_KEY);
+        const modernRaw = readStoredValue(MODERN_FOXREPLACE_STORE_KEY);
+        let legacy = null;
+        let modern = null;
+        try {
+            if (legacyRaw) legacy = validateFoxReplaceJSON(legacyRaw);
+        } catch (error) {
+            console.warn("[WNC] Legacy FoxReplace data could not be normalized:", error);
+        }
+        try {
+            if (modernRaw) modern = validateFoxReplaceJSON(modernRaw);
+        } catch (error) {
+            console.warn("[WNC] Newer FoxReplace data could not be normalized:", error);
+        }
+        if (!legacy && !modern) return createEmptyFoxReplaceDatabase();
+        if (!legacy) return modern;
+        if (!modern) return legacy;
+        const legacyTime = Date.parse(legacy.importedAt || "") || 0;
+        const modernTime = Date.parse(modern.importedAt || "") || 0;
+        // A database saved by this version carries an explicit replace marker. It prevents
+        // an older, partially updated storage key from resurrecting rules after an import.
+        if (legacy.importMode === "replace" || modern.importMode === "replace") {
+            if (legacyTime !== modernTime) return legacyTime > modernTime ? legacy : modern;
+            return legacy.importMode === "replace" ? legacy : modern;
+        }
+        // During first migration, merge copies if only one has a timestamp but neither
+        // carries the explicit replacement marker. If both are timestamped, newest wins.
+        if (legacyTime && modernTime && legacyTime !== modernTime) return legacyTime > modernTime ? legacy : modern;
+        if (!legacy.groups.length) return modern;
+        if (!modern.groups.length) return legacy;
+        return mergeFoxReplaceDatabases(legacy, modern);
+    }
+
+    async function saveFoxReplaceDatabase(database) {
+        const normalized = validateFoxReplaceJSON(
+            {
+                ...database,
+                importedAt: new Date().toISOString(),
+                importMode: "replace"
+            },
+            { strictRegex: true }
+        );
+        const serialized = JSON.stringify(normalized);
+        if (typeof GM_setValue === "function") {
+            // Both keys are updated so an older installation cannot resurrect an imported-away database.
+            const write = (key, value) => {
+                try {
+                    return Promise.resolve(GM_setValue(key, value));
+                } catch (error) {
+                    return Promise.reject(error);
+                }
+            };
+            const results = await Promise.allSettled([
+                write(MODERN_FOXREPLACE_STORE_KEY, serialized),
+                write(FOXREPLACE_STORE_KEY, normalized)
+            ]);
+            const successes = results.filter((result) => result.status === "fulfilled").length;
+            if (!successes) throw new Error("Could not save the imported FoxReplace database to userscript storage.");
+            if (successes !== results.length)
+                console.warn(
+                    "[WNC] FoxReplace import saved to only one storage key; the newer timestamp will prevent the older copy from replacing it."
+                );
+        } else {
+            const results = [];
+            for (const [key, value] of [
+                [MODERN_FOXREPLACE_STORE_KEY, serialized],
+                [FOXREPLACE_STORE_KEY, serialized]
+            ]) {
+                try {
+                    localStorage.setItem(key, value);
+                    results.push(true);
+                } catch (error) {
+                    results.push(false);
+                    console.warn(`[WNC] Could not save ${key}:`, error);
+                }
+            }
+            if (!results.some(Boolean)) throw new Error("Could not save the imported FoxReplace database.");
+        }
+        state.foxReplaceDatabase = normalized;
+        return normalized;
+    }
+
+    function importFoxReplaceJSON() {
+        if (state.foxReplaceFilePicker) {
+            try {
+                state.foxReplaceFilePicker.remove();
+            } catch {}
+            state.foxReplaceFilePicker = null;
+        }
+        const picker = document.createElement("input");
+        picker.type = "file";
+        picker.accept = ".json,application/json";
+        picker.style.display = "none";
+        state.foxReplaceFilePicker = picker;
+        document.body.appendChild(picker);
+        const cleanup = () => {
+            try {
+                picker.remove();
+            } catch {}
+            if (state.foxReplaceFilePicker === picker) state.foxReplaceFilePicker = null;
+        };
+        picker.addEventListener("change", async () => {
+            const file = picker.files?.[0];
+            try {
+                if (!file) return;
+                const parsed = validateFoxReplaceJSON(JSON.parse(await file.text()), { strictRegex: true });
+                const saved = await saveFoxReplaceDatabase(parsed);
+                state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
+                renderRows();
+                const totalRules = getFoxReplaceRuleCount(saved);
+                alert(
+                    `FoxReplace imported: ${saved.groups.length} groups, ${totalRules} rules. Previous FoxReplace JSON data was replaced; manual exclusions were preserved.`
+                );
+            } catch (error) {
+                alert(`FoxReplace import failed: ${error.message}`);
+                console.error("[WNC] FoxReplace import failed:", error);
+            } finally {
+                cleanup();
+            }
+        });
+        picker.addEventListener("cancel", cleanup, { once: true });
+        picker.click();
+    }
+
+    // ---------------------------------------------------------------------
+    // DOM visibility and text extraction
+    // ---------------------------------------------------------------------
+    function isExcluded(element) {
+        if (!element || element.nodeType !== Node.ELEMENT_NODE) {
+            return false;
+        }
+        if (EXCLUDED_TAGS.has(element.tagName)) {
+            return true;
+        }
+        if (
+            element.hidden ||
+            element.getAttribute("aria-hidden") === "true" ||
+            element.getAttribute("inert") !== null
+        ) {
+            return true;
+        }
+        const style = getComputedStyle(element);
+        if (
+            style.display === "none" ||
+            style.visibility === "hidden" ||
+            style.visibility === "collapse" ||
+            style.opacity === "0"
+        ) {
             return true;
         }
         return false;
     }
 
-    function isSentenceStartPosition(text, startPos, options = {}) {
+    function extractVisibleText(root = null) {
+        root = root || document.body || document.documentElement;
+        if (!root) {
+            return { text: "", segments: [] };
+        }
+        const runs = [];
+        let currentRun = { text: "", segments: [] };
+        function finishRun() {
+            if (currentRun.text) {
+                runs.push(currentRun);
+            }
+            currentRun = { text: "", segments: [] };
+        }
+        function appendTextNode(node) {
+            const originalText = node.nodeValue || "";
+            if (!originalText) return;
+            const start = currentRun.text.length;
+            currentRun.text += originalText;
+            currentRun.segments.push({
+                node,
+                start,
+                end: currentRun.text.length,
+                nodeStart: 0,
+                nodeEnd: originalText.length,
+                textSnapshot: originalText
+            });
+        }
+        function isExcludedElement(element) {
+            if (!element || element.nodeType !== Node.ELEMENT_NODE) {
+                return false;
+            }
+            return isExcluded(element) || element.matches(NON_CHAPTER_SELECTOR) || !!element.closest("#" + PANEL_ID);
+        }
+        function walk(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                appendTextNode(node);
+                return;
+            }
+            if (
+                node.nodeType !== Node.ELEMENT_NODE &&
+                node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE &&
+                node.nodeType !== Node.DOCUMENT_NODE
+            ) {
+                return;
+            }
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                if (isExcludedElement(node)) {
+                    finishRun();
+                    return;
+                }
+                if (node.tagName === "BR") {
+                    finishRun();
+                    return;
+                }
+            }
+            const isBlock = node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has(node.tagName);
+            if (isBlock) {
+                finishRun();
+            }
+            for (const child of node.childNodes) {
+                walk(child);
+            }
+            if (isBlock) {
+                finishRun();
+            }
+        }
+        if (root.nodeType === Node.TEXT_NODE) {
+            let parent = root.parentElement;
+            let excluded = false;
+            while (parent) {
+                if (isExcludedElement(parent)) {
+                    excluded = true;
+                    break;
+                }
+                parent = parent.parentElement;
+            }
+            if (!excluded) {
+                appendTextNode(root);
+            }
+        } else {
+            walk(root);
+        }
+        finishRun();
+        return {
+            text: runs.map((run) => run.text).join("\n"),
+            segments: runs
+        };
+    }
+
+    function normalizeToken(tokenStr, knownTokens) {
+        let token = String(tokenStr || "")
+            .trim()
+            .replace(/[’‘]/g, "'")
+            .replace(/\.+$/, "");
+        if (/s'$/i.test(token)) {
+            token = token.slice(0, -1);
+        }
+        token = token.replace(/'s$/i, "").replace(/'$/, "");
+        if (token.length > 2) {
+            if (/(?:ches|shes|xes|zes|sses)$/i.test(token)) {
+                const singular = token.slice(0, -2);
+                if (knownTokens.has(singular.toLowerCase())) {
+                    token = singular;
+                }
+            } else if (/ies$/i.test(token)) {
+                const singular = token.slice(0, -3) + "y";
+                if (knownTokens.has(singular.toLowerCase())) {
+                    token = singular;
+                }
+            } else if (/s$/i.test(token) && !/ss$/i.test(token)) {
+                const singular = token.slice(0, -1);
+                if (knownTokens.has(singular.toLowerCase())) {
+                    token = singular;
+                }
+            }
+        }
+        return token;
+    }
+
+    function buildKnownTokens(occurrences) {
+        const knownTokens = new Set();
+        for (const occ of occurrences) {
+            for (const rawToken of String(occ.phrase || "").split(/\s+/)) {
+                let token = rawToken.trim().replace(/[’‘]/g, "'").replace(/\.+$/, "");
+                token = token.replace(/'s$/i, "").replace(/'$/, "");
+                if (token) {
+                    knownTokens.add(token.toLowerCase());
+                }
+            }
+        }
+        return knownTokens;
+    }
+
+    // ---------------------------------------------------------------------
+    // 1. Scanning and candidate generation (Candidate Scan + Sentence-Start Scan)
+    // ---------------------------------------------------------------------
+    function isSentenceStartPosition(text, startPos) {
         let i = startPos - 1;
         while (i >= 0 && /[ \t"'“”‘’(\[{<—–-]/.test(text[i])) {
-            i--;
-        }
-        if (i < 0) {
-            if (options.precededBySentenceBoundary === true || options.isFirstRun === true) {
+            if (text[i] === "\n" || text[i] === "\r") {
                 return true;
             }
-            return options.atBlockBoundary === true ? false : true;
+            i--;
         }
+        if (i < 0) return true;
         const ch = text[i];
-        if (ch === "\n" || ch === "\r" || ch === "!" || ch === "?" || ch === "…") {
+        if (ch === "\n" || ch === "\r") {
+            return true;
+        }
+        if (ch === "!" || ch === "?" || ch === "…") {
             return true;
         }
         if (ch === ".") {
@@ -388,7 +804,7 @@
                 return true;
             }
             const beforeDot = text.slice(0, i);
-            const prevWordMatch = beforeDot.match(/([\p{L}]+)$/u);
+            const prevWordMatch = beforeDot.match(/([A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+)$/);
             if (prevWordMatch) {
                 const prevWord = prevWordMatch[1];
                 if (ABBREVIATIONS.has(prevWord) || /^[A-Z]$/.test(prevWord)) {
@@ -400,9 +816,35 @@
         return false;
     }
 
+    function isStandaloneTitlePhrase(phrase) {
+        const normalized = String(phrase || "")
+            .trim()
+            .replace(/\s+/g, " ");
+        return Boolean(normalized) && PRESERVED_TITLE_PATTERNS.some((pattern) => pattern.test(normalized));
+    }
+
+    function isPreservedTitleOrFormOfAddress(phrase) {
+        const tokens = String(phrase || "")
+            .trim()
+            .replace(/\s+/g, " ")
+            .split(" ")
+            .filter(Boolean);
+        if (tokens.length < 2) return false;
+        // A title is preserved only when followed by at least one name token.
+        const maxPrefixLength = Math.min(3, tokens.length - 1);
+        for (let prefixLength = 1; prefixLength <= maxPrefixLength; prefixLength++) {
+            const prefix = tokens.slice(0, prefixLength).join(" ");
+            if (PRESERVED_TITLE_PATTERNS.some((pattern) => pattern.test(prefix))) return true;
+        }
+        return false;
+    }
+
+    // Separate Sentence-Start / Lowercase-Evidence Scan:
+    // Collects lowercase words/phrases strictly as exclusion evidence (never as candidates).
     function collectLowercaseEvidence(text, evidenceSet = new Map()) {
         const snapshot = String(text || "");
-        const words = [...snapshot.matchAll(/\b[\p{Ll}][\p{L}\p{M}\p{N}'’-]*\b/gu)];
+        const wordPattern = /(?<![\p{L}\p{M}\p{N}_])[\p{Ll}][\p{L}\p{M}\p{N}'’-]*(?![\p{L}\p{M}\p{N}_])/gu;
+        const words = [...snapshot.matchAll(wordPattern)];
         const addEvidence = (value) => {
             const cleaned = String(value || "")
                 .trim()
@@ -410,21 +852,18 @@
                 .replace(/(?:'s|s')$/i, "");
             if (!cleaned) return;
             const key = cleaned.toLowerCase();
-            if (evidenceSet instanceof Map) {
-                evidenceSet.set(key, (evidenceSet.get(key) || 0) + 1);
-            } else if (evidenceSet instanceof Set) {
-                evidenceSet.add(key);
-            }
+            if (evidenceSet instanceof Map) evidenceSet.set(key, (evidenceSet.get(key) || 0) + 1);
+            else if (evidenceSet instanceof Set) evidenceSet.add(key);
         };
 
-        // Count lowercase words and contiguous two-/three-word phrases. This
-        // records phrases even when they are preceded by another lowercase word.
-        for (let i = 0; i < words.length; i++) {
-            addEvidence(words[i][0]);
-            let phrase = words[i][0];
-            for (let length = 2; length <= 3 && i + length <= words.length; length++) {
-                const previous = words[i + length - 2];
-                const next = words[i + length - 1];
+        // Count lowercase words and every contiguous two-/three-word phrase.
+        // This avoids missing a phrase merely because it follows another lowercase word.
+        for (let index = 0; index < words.length; index++) {
+            addEvidence(words[index][0]);
+            let phrase = words[index][0];
+            for (let length = 2; length <= 3 && index + length <= words.length; length++) {
+                const previous = words[index + length - 2];
+                const next = words[index + length - 1];
                 const gap = snapshot.slice(previous.index + previous[0].length, next.index);
                 if (!/^\s+$/.test(gap)) break;
                 phrase += ` ${next[0]}`;
@@ -434,6 +873,7 @@
         return evidenceSet;
     }
 
+    // Primary Candidate Scan: discovers capitalized candidate phrases and tags sentence-start position.
     function extractOccurrences(text, sourceNode = null, options = {}) {
         const occurrences = [];
         const diagnostics = options.diagnostics || null;
@@ -467,7 +907,7 @@
             if (!rejectionReason && phrase.length <= 1) {
                 rejectionReason = "phrase-too-short";
             }
-            const atSentenceStart = isSentenceStartPosition(snapshot, match.index, options);
+            const atSentenceStart = isSentenceStartPosition(snapshot, match.index);
             const occurrence = {
                 phrase,
                 sourceNode,
@@ -478,150 +918,205 @@
                 rejectionReason,
                 textSnapshot: snapshot
             };
-            if (diagnostics) diagnostics.push(occurrence);
-            if (occurrence.accepted) occurrences.push(occurrence);
+            if (occurrence.accepted) {
+                occurrences.push(occurrence);
+            }
+            if (diagnostics) {
+                diagnostics.push(occurrence);
+            }
         }
         return occurrences;
     }
 
-    const scannedTextNodeIds = new WeakMap();
-    let nextScannedTextNodeId = 1;
-
-    function getScannedTextNodeId(node) {
-        if (!node || (typeof node !== "object" && typeof node !== "function")) return 0;
-        let nodeId = scannedTextNodeIds.get(node) || 0;
-        if (!nodeId) {
-            nodeId = nextScannedTextNodeId++;
-            scannedTextNodeIds.set(node, nodeId);
-        }
-        return nodeId;
+    function tokenizePhrase(phrase) {
+        const expanded = String(phrase || "")
+            .replace(/[’‘]/g, "'")
+            .replace(/(?:[A-ZĀĒĪŌŪ]\.){2,}/g, (match) => match.replace(/\./g, " ").trim());
+        const rawTokens = expanded.trim().split(/\s+/).filter(Boolean);
+        return rawTokens.map((rawToken) => {
+            const base = rawToken.replace(/\.+$/, "");
+            const original = ABBREVIATIONS.has(base) ? `${base}.` : rawToken.replace(/\./g, "");
+            return {
+                original,
+                normalized: null,
+                filterDecision: null,
+                filterReason: null,
+                identity: null
+            };
+        });
     }
 
-    function getOccurrenceScanKey(occurrence) {
-        const snapshot = String(occurrence && occurrence.textSnapshot ? occurrence.textSnapshot : "");
-        const startPos = Number.isFinite(occurrence && occurrence.startPos) ? occurrence.startPos : 0;
-        const endPos = Number.isFinite(occurrence && occurrence.endPos) ? occurrence.endPos : startPos;
-        const phrase = String(occurrence && occurrence.phrase ? occurrence.phrase : "");
-        const node = occurrence && occurrence.sourceNode;
-        const nodeId = getScannedTextNodeId(node);
-        return `${nodeId}:${snapshot.length}:${startPos}:${endPos}:${phrase}`;
+    function normalizeTokens(tokens, knownTokens) {
+        return tokens.map((record) => {
+            const normalized = normalizeToken(record.original, knownTokens);
+            const abbreviation = record.original.replace(/\.$/, "");
+            return {
+                ...record,
+                normalized: ABBREVIATIONS.has(abbreviation) ? `${normalized}.` : normalized
+            };
+        });
     }
 
-    function meaningfulTokens(phrase) {
-        const rawParts = String(phrase || "")
+    function isContraction(tokenStr) {
+        const token = String(tokenStr || "")
             .trim()
-            .split(/\s+/)
-            .filter(Boolean);
-        const tokens = [];
-        for (let i = 0; i < rawParts.length; i++) {
-            let token = rawParts[i];
-            if (/^[A-Z][a-z]+['’]s$/.test(token)) {
-                token = token.slice(0, -2);
-            } else if (/^[A-Z][a-z]+s['’]$/.test(token)) {
-                token = token.slice(0, -1);
-            }
-            const clean = token.replace(/^(?:[’‘"“'(\[<{]+)|(?:[’‘"“')\]}>.,!?;:]+)$/g, "");
-            if (!clean) continue;
-            if (clean.length <= 1 && !/^[A-Z]$/.test(clean)) continue;
-            if (/^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(clean)) {
-                if (tokens.length > 0 && i < rawParts.length - 1) {
-                    tokens.push(clean.toLowerCase());
-                }
-                continue;
-            }
-            tokens.push(clean);
+            .replace(/[’‘]/g, "'");
+        if (/^[a-z]+(?:n't|'m|'re|'ve|'ll|'d)$/i.test(token)) {
+            return true;
         }
-        while (tokens.length > 0 && /^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(tokens[0])) {
-            tokens.shift();
-        }
-        while (
-            tokens.length > 0 &&
-            /^(?:of|the|and|or|in|on|at|to|for|with|by|from)$/i.test(tokens[tokens.length - 1])
+        if (
+            /^(?:he|she|it|that|there|here|what|who|where|when|why|how|let|everyone|everybody|someone|somebody|anyone|anybody|no one|one|whoever|whatever|whichever|nobody|nothing|something|anything|everything)'s$/i.test(
+                token
+            )
         ) {
-            tokens.pop();
+            return true;
         }
-        return tokens;
+        return /^(?:y'all|let's|ma'am|o'clock)$/i.test(token);
+    }
+
+    function meaningfulTokens(phrase, knownTokens) {
+        const tokenized = tokenizePhrase(phrase);
+        if (!tokenized.length) return [];
+        const normalized = normalizeTokens(tokenized, knownTokens);
+        const remaining = normalized.filter(
+            (record) =>
+                !isContraction(record.original) &&
+                !STRUCTURAL_CONNECTORS.has(String(record.original || "").toLowerCase())
+        );
+        return remaining.map((record) => record.normalized);
+    }
+
+    function mapOccurrenceToSourceSegments(occurrence, run) {
+        const occurrenceStart = occurrence.startPos;
+        const occurrenceEnd = occurrence.endPos;
+        const sourceSegments = [];
+        for (const segment of run.segments) {
+            const overlapStart = Math.max(occurrenceStart, segment.start);
+            const overlapEnd = Math.min(occurrenceEnd, segment.end);
+            if (overlapStart >= overlapEnd) continue;
+            const nodeStart = segment.nodeStart + (overlapStart - segment.start);
+            const nodeEnd = segment.nodeStart + (overlapEnd - segment.start);
+            sourceSegments.push({
+                sourceNode: segment.node,
+                startPos: nodeStart,
+                endPos: nodeEnd,
+                textSnapshot: segment.textSnapshot,
+                text: segment.textSnapshot.slice(nodeStart, nodeEnd)
+            });
+        }
+        return {
+            ...occurrence,
+            sourceNode: sourceSegments.length === 1 ? sourceSegments[0].sourceNode : null,
+            sourceSegments
+        };
+    }
+
+    function extractRunOccurrences(run) {
+        const runOccurrences = extractOccurrences(run.text, null);
+        return runOccurrences.map((occurrence) => ({
+            ...mapOccurrenceToSourceSegments(occurrence, run),
+            sourceNodes: run.segments.map((segment) => segment.node)
+        }));
     }
 
     function normalizeNameIdentity(phrase) {
         return String(phrase || "")
-            .normalize("NFKD")
-            .replace(/[\u0300-\u036f]/g, "")
             .toLowerCase()
-            .replace(/[’‘']/g, "")
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim();
+            .replace(/[\s-]+/g, "");
+    }
+
+    // ---------------------------------------------------------------------
+    // 2. Sentence-start exclusion & Early rarity filtering
+    // ---------------------------------------------------------------------
+    function getLowercaseEvidenceCount(lowercaseEvidence, value) {
+        const key = String(value || "").toLowerCase();
+        if (!key || !lowercaseEvidence) return 0;
+        if (lowercaseEvidence instanceof Map) return Number(lowercaseEvidence.get(key) || 0);
+        return lowercaseEvidence.has(key) ? 1 : 0;
     }
 
     function hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence) {
         const tokens = candidate.normalizedTokens || [];
-        if (!tokens.length) return false;
+        if (tokens.length === 1 && /^[A-Z]{2,}$/.test(String(tokens[0] || ""))) return false;
+        const candidateCount = Math.max(1, (candidate.sourceOccurrences || []).length);
+        const evidenceThreshold = candidateCount >= 2 ? candidateCount : 1;
+        const phraseKey = String(candidate.phrase || "").toLowerCase();
+        if (getLowercaseEvidenceCount(lowercaseEvidence, phraseKey) >= evidenceThreshold) return true;
 
-        const phrase = String(candidate.phrase || "")
-            .trim()
-            .toLowerCase();
-        const capitalizedCount = (candidate.sourceOccurrences || []).length;
-        const lowercaseCount =
-            lowercaseEvidence instanceof Map
-                ? lowercaseEvidence.get(phrase) || 0
-                : lowercaseEvidence instanceof Set && lowercaseEvidence.has(phrase)
-                  ? 1
-                  : 0;
+        if (tokens.length === 1) {
+            const token = String(tokens[0] || "");
+            return token.length <= 1 || getLowercaseEvidenceCount(lowercaseEvidence, token) >= evidenceThreshold;
+        }
 
-        // A lowercase typo or isolated lowercase use must not erase a recurring name.
-        // Only treat sentence-initial capitalization as positional when the exact
-        // lowercase phrase occurs more often than the capitalized candidate.
-        return lowercaseCount > capitalizedCount;
+        const contentTokens = tokens.filter((token) => !STRUCTURAL_CONNECTORS.has(String(token || "").toLowerCase()));
+        return (
+            contentTokens.length > 0 &&
+            contentTokens.every((token) => getLowercaseEvidenceCount(lowercaseEvidence, token) >= evidenceThreshold)
+        );
     }
 
     function isSentenceStartOnlyCandidate(candidate, lowercaseEvidence) {
-        const occs = candidate.sourceOccurrences || [];
-        if (!occs.length) return false;
-        const hasNonSentenceStartOccurrence = occs.some((occ) => !occ.atSentenceStart);
-        if (hasNonSentenceStartOccurrence) {
-            return false;
-        }
+        if (isPreservedTitleOrFormOfAddress(candidate.phrase)) return false;
+        const occurrences = candidate.sourceOccurrences || [];
+        if (!occurrences.length) return false;
+        if (occurrences.some((occurrence) => !occurrence.atSentenceStart)) return false;
         return hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence);
     }
 
     function applyEarlyRarityFilter(candidates) {
-        // Candidate discovery must retain rare and one-off proper names.
-        return Array.isArray(candidates) ? candidates : [];
+        if (!Array.isArray(candidates) || !candidates.length) return [];
+        const maxCount = candidates.reduce((max, candidate) => Math.max(max, Number(candidate.phraseCount || 0)), 0);
+        const frequentCandidates = candidates.filter((candidate) => {
+            const count = Number(candidate.phraseCount || 0);
+            return count >= 2 && count >= maxCount * 0.05;
+        });
+        const tokenSets = new Map(
+            candidates.map((candidate) => [candidate.identityKey, new Set(normalizeDiscoveryTokens(candidate))])
+        );
+        return candidates.filter((candidate) => {
+            const count = Number(candidate.phraseCount || 0);
+            const isRare = count < 2 || count < maxCount * 0.05;
+            if (!isRare) return true;
+            const ownTokens = tokenSets.get(candidate.identityKey) || new Set();
+            return frequentCandidates.some((frequent) => {
+                if (frequent.identityKey === candidate.identityKey) return false;
+                const frequentTokens = tokenSets.get(frequent.identityKey) || new Set();
+                for (const token of ownTokens) if (frequentTokens.has(token)) return true;
+                return false;
+            });
+        });
     }
 
-    function normalizeManualFilterEntry(value) {
+    function normalizeManualExclusion(value) {
         return String(value || "")
             .normalize("NFKC")
-            .toLowerCase()
+            .toLocaleLowerCase()
             .replace(/[^\p{L}\p{N}]+/gu, " ")
             .trim();
     }
 
-    function isManuallyFilteredCandidate(candidate) {
-        const candidateText = normalizeManualFilterEntry(candidate && candidate.phrase);
+    function isManuallyExcludedCandidate(candidate) {
+        const candidateText = normalizeManualExclusion(candidate?.phrase);
         if (!candidateText) return false;
         const paddedCandidate = ` ${candidateText} `;
-        const entries = Array.isArray(state.settings.filterWords) ? state.settings.filterWords : [];
-        return entries.some((entry) => {
-            const normalizedEntry = normalizeManualFilterEntry(entry);
+        return (state.settings.manualExclusions || []).some((entry) => {
+            const normalizedEntry = normalizeManualExclusion(entry);
             return normalizedEntry && paddedCandidate.includes(` ${normalizedEntry} `);
         });
     }
 
-    const STANDALONE_TITLE_PHRASES = new Set(["young master", "elder"]);
-
     function processCandidates(occurrences, lowercaseEvidence = new Map()) {
+        const knownTokens = buildKnownTokens(occurrences);
         const phraseMap = new Map();
         for (const occ of occurrences) {
             const phrase = String(occ.phrase || "").trim();
-            if (!phrase) continue;
-            if (!/[\p{Lu}]/u.test(phrase)) continue;
+            if (!phrase || isStandaloneTitlePhrase(phrase)) continue;
+            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(phrase)) continue;
 
-            const tokens = meaningfulTokens(phrase);
+            const tokens = meaningfulTokens(phrase, knownTokens);
             if (!tokens.length) continue;
             const displayPhrase = tokens.join(" ");
-            if (!/[\p{Lu}]/u.test(displayPhrase)) continue;
-            if (STANDALONE_TITLE_PHRASES.has(normalizeNameIdentity(displayPhrase))) continue;
+            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(displayPhrase)) continue;
 
             const identityKey = normalizeNameIdentity(displayPhrase);
             if (!phraseMap.has(identityKey)) {
@@ -648,13 +1143,16 @@
                 candidate.normalizedTokens = tokens;
             }
         }
-        const filteredBySentenceStart = [...phraseMap.values()].filter(
+
+        const nonSentenceStartCandidates = [...phraseMap.values()].filter(
             (cand) => !isSentenceStartOnlyCandidate(cand, lowercaseEvidence)
         );
-        const filteredByManualWords = filteredBySentenceStart.filter((cand) => !isManuallyFilteredCandidate(cand));
-        // Keep one-off proper-name candidates; rarity is useful for sorting,
-        // but must not silently remove legitimate names from the discovery list.
-        return calculateCandidateCounts(filteredByManualWords);
+
+        const manuallyFiltered = nonSentenceStartCandidates.filter(
+            (candidate) => !isManuallyExcludedCandidate(candidate)
+        );
+        const countedCandidates = calculateCandidateCounts(manuallyFiltered);
+        return applyEarlyRarityFilter(countedCandidates);
     }
 
     function calculateCandidateCounts(candidates) {
@@ -669,107 +1167,49 @@
         return candidates;
     }
 
-    function escapeRegExp(str) {
-        return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-
-    function koreanSyllableVariants(syllable) {
-        const lower = syllable.toLowerCase();
-        const variantMap = {
-            ae: ["ae", "e"],
-            e: ["e", "ae"],
-            eo: ["eo", "o", "u", "uh"],
-            eu: ["eu", "u"],
-            ui: ["ui", "e", "yi"],
-            ye: ["ye", "e"],
-            yeo: ["yeo", "yo"],
-            wa: ["wa", "oa"],
-            wae: ["wae", "we"],
-            oe: ["oe", "we"],
-            wo: ["wo", "o"],
-            we: ["we", "wae", "oe"],
-            wi: ["wi", "ui"],
-            yu: ["yu", "u"],
-            ya: ["ya", "ia"],
-            yo: ["yo", "io"],
-            si: ["si", "shi"],
-            ssi: ["ssi", "sshi"],
-            ji: ["ji", "zi"],
-            jji: ["jji", "zzi"],
-            chi: ["chi", "ti"],
-            k: ["k", "g"],
-            g: ["g", "k"],
-            t: ["t", "d"],
-            d: ["d", "t"],
-            p: ["p", "b"],
-            b: ["b", "p"],
-            r: ["r", "l"],
-            l: ["l", "r"]
+    // ---------------------------------------------------------------------
+    // 4. Regex generation (ASCII-compatible templates + K2 fix + longer-phrase matching)
+    // ---------------------------------------------------------------------
+    function generateRegex(phrase, template) {
+        const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const boundaryStart = "(?<![a-z])";
+        const boundaryEnd = "(?![a-z])";
+        const cleanToken = (token) => token.replace(/[’‘]/g, "'").replace(/(?:'s|s')$/i, "");
+        const tokenPattern = (token) => {
+            const clean = cleanToken(token);
+            const base = clean.replace(/\.+$/, "");
+            if (ABBREVIATIONS.has(base)) return escapeRegex(base) + "\\.";
+            if (/^[A-ZĀĒĪŌŪ]$/.test(base)) return escapeRegex(base) + "\\.?";
+            return escapeRegex(base);
         };
-        const results = new Set([syllable]);
-        for (const [key, alts] of Object.entries(variantMap)) {
-            if (lower.includes(key) && key.length >= 2) {
-                for (const alt of alts) {
-                    const replaced = lower.replace(key, alt);
-                    if (syllable[0] === syllable[0].toUpperCase()) {
-                        results.add(replaced[0].toUpperCase() + replaced.slice(1));
-                    } else {
-                        results.add(replaced);
-                    }
-                }
-            }
-        }
-        return [...results];
-    }
-
-    function buildToken(token, koreanMode = false) {
-        const cleaned = String(token || "").trim();
-        if (!cleaned) return "";
-        if (cleaned.includes("-")) {
-            const parts = cleaned.split("-").filter(Boolean);
-            const joined = parts.map((p) => buildToken(p, koreanMode)).join("[- ]?");
-            return joined;
-        }
-        if (koreanMode) {
-            const variants = koreanSyllableVariants(cleaned);
-            if (variants.length > 1) {
-                return `(?:${variants.map(escapeRegExp).join("|")})`;
-            }
-        }
-        if (/^[A-Z][a-z]+$/.test(cleaned)) {
-            return `[${cleaned[0]}${cleaned[0].toLowerCase()}]${escapeRegExp(cleaned.slice(1))}`;
-        }
-        return escapeRegExp(cleaned);
-    }
-
-    function generateRegexPatterns(rawInput, template = "Other") {
-        const lines = String(rawInput || "")
-            .split(/\r?\n/)
-            .map((line) => line.trim())
+        const koreanTokenPattern = (token) => {
+            const base = cleanToken(token).replace(/\.+$/, "");
+            const pattern = escapeRegex(base).replace(/-/g, "[- ]?");
+            return ABBREVIATIONS.has(base) ? pattern + "\\." : pattern;
+        };
+        const getAlternatives = (token) =>
+            token
+                .split("|")
+                .map((part) => part.trim())
+                .filter(Boolean);
+        const buildToken = (token, patternFunction) => {
+            const alternatives = getAlternatives(token);
+            const patterns = alternatives.map(patternFunction);
+            return patterns.length > 1 ? `(?:${patterns.join("|")})` : patterns[0] || "";
+        };
+        const branches = String(phrase || "")
+            .split(/\n/)
+            .map((part) => part.trim())
             .filter(Boolean);
+        if (!branches.length) return "";
         const generated = [];
-        for (const line of lines) {
-            const tokens = line.split(/\s+/).filter(Boolean);
+        for (const branch of branches) {
+            const tokens = branch.split(/\s+/).filter(Boolean);
             if (!tokens.length) continue;
-            const koreanTokenPattern = (tok) => buildToken(tok, true);
-            const tokenPattern = (tok) => buildToken(tok, false);
-
-            if (template === "Korean") {
-                if (tokens.length >= 2) {
-                    const surname = buildToken(tokens[0], true);
-                    const givenName = tokens.slice(1).map(koreanTokenPattern).join("[- ]?");
-                    generated.push(`(?:${surname}[-\\s]?)?${givenName}`);
-                } else {
-                    generated.push(buildToken(tokens[0], true));
-                }
-                continue;
-            }
-
             if (template === "K2") {
                 const pipeIndex = tokens.findIndex((token) => token.includes("|"));
                 let titleAlternatives = [];
                 let nameTokens = [];
-
                 if (pipeIndex !== -1) {
                     const pipeParts = tokens[pipeIndex].split("|");
                     titleAlternatives = [
@@ -783,15 +1223,11 @@
                 } else {
                     nameTokens = tokens;
                 }
-
                 const k2TokenPattern = (token) => {
                     const cleaned = String(token || "").trim();
-                    if (cleaned.includes("-")) {
-                        return cleaned.split("-").filter(Boolean).map(escapeRegExp).join("[- ]?");
-                    }
-                    return escapeRegExp(cleaned);
+                    if (cleaned.includes("-")) return cleaned.split("-").filter(Boolean).map(escapeRegex).join("[- ]?");
+                    return escapeRegex(cleaned);
                 };
-
                 if (nameTokens.length >= 2) {
                     const surname = k2TokenPattern(nameTokens[0]);
                     const givenName = nameTokens.slice(1).map(k2TokenPattern).join("[- ]?");
@@ -799,120 +1235,233 @@
                         ? `(?:${titleAlternatives.map((title) => title.split(/\s+/).map(tokenPattern).join(" ")).join("|")}) `
                         : "";
                     const optionalTitle = titlePattern ? `(?:${titlePattern})?` : "";
-                    generated.push(`(?<![a-z])(?:${optionalTitle}(?:${surname} )?${givenName})(?![a-z])`);
+                    generated.push(`${optionalTitle}(?:${surname} )?${givenName}`);
                 } else {
-                    generated.push(`(?<![a-z])(?:${nameTokens.map(k2TokenPattern).join("[- ]?")})(?![a-z])`);
+                    generated.push(nameTokens.map(k2TokenPattern).join("[- ]?"));
                 }
                 continue;
             }
-
-            if (template === "Japanese") {
-                if (tokens.length >= 2) {
-                    const family = tokenPattern(tokens[0]);
-                    const given = tokenPattern(tokens[tokens.length - 1]);
-                    generated.push(`(?:${family}\\s+)?${given}(?:-(?:san|kun|chan|sama|sensei|senpai|dono))?`);
-                } else {
-                    generated.push(`${tokenPattern(tokens[0])}(?:-(?:san|kun|chan|sama|sensei|senpai|dono))?`);
+            if (template === "Korean") {
+                const pipeIndex = tokens.findIndex((token) => token.includes("|"));
+                if (pipeIndex !== -1 && pipeIndex < tokens.length - 1) {
+                    const pipeParts = tokens[pipeIndex].split("|");
+                    const prefixAlternatives = [
+                        [...tokens.slice(0, pipeIndex), pipeParts[0]].join(" "),
+                        ...pipeParts.slice(1)
+                    ].filter(Boolean);
+                    const nameTokens = tokens.slice(pipeIndex + 1);
+                    const koreanTokens = nameTokens.map((token) => buildToken(token, koreanTokenPattern));
+                    const prefixPattern = `(?:${prefixAlternatives
+                        .map((prefix) => prefix.split(/\s+/).map(koreanTokenPattern).join(" ") + " ")
+                        .join("|")})`;
+                    const n = koreanTokens.length;
+                    if (n === 1) {
+                        generated.push(`${prefixPattern}?${koreanTokens[0]}`);
+                        continue;
+                    }
+                    const middleTokens = koreanTokens.slice(0, n - 2);
+                    const secondToLast = koreanTokens[n - 2];
+                    const last = koreanTokens[n - 1];
+                    const extendedPrefixes = prefixAlternatives.map((prefix) => {
+                        const prefixTokens = prefix.split(/\s+/).map(koreanTokenPattern);
+                        return [...prefixTokens, ...middleTokens].join(" ") + " ";
+                    });
+                    const optionalPrefix = `(?:${extendedPrefixes.join("|")})?`;
+                    const optionalSecondToLast = `(?:${secondToLast} )?`;
+                    generated.push(`${optionalPrefix}${optionalSecondToLast}${last}`);
+                    generated.push(`${prefixPattern}${secondToLast}`);
+                    if (tokens.length === 4 && /^(?:Cheol[- ]?jung)$/i.test(cleanToken(tokens[tokens.length - 1]))) {
+                        generated.push("Team Leader Kim");
+                    }
+                    continue;
+                }
+                const koreanTokens = tokens.map((token) => buildToken(token, koreanTokenPattern));
+                const n = koreanTokens.length;
+                if (n === 1) {
+                    generated.push(koreanTokens[0]);
+                    continue;
+                }
+                if (n === 2) {
+                    generated.push(`(?:${koreanTokens[0]} )?${koreanTokens[1]}`);
+                    continue;
+                }
+                const prefix = koreanTokens.slice(0, n - 2).join(" ");
+                const optionalPrefix = prefix ? `(?:${prefix} )?` : "";
+                const optionalSecondToLast = `(?:${koreanTokens[n - 2]} )?`;
+                generated.push(`${optionalPrefix}${optionalSecondToLast}${koreanTokens[n - 1]}`);
+                if (n === 4 && /^(?:Cheol[- ]?jung)$/i.test(cleanToken(tokens[n - 1]))) {
+                    generated.push("Team Leader Kim");
                 }
                 continue;
             }
-
-            if (template === "Japanese 2") {
-                const honorifics = "(?:-san|-kun|-chan|-sama|-sensei|-senpai|-dono)?";
-                if (tokens.length >= 2) {
-                    const family = tokenPattern(tokens[0]);
-                    const given = tokenPattern(tokens[tokens.length - 1]);
-                    generated.push(`(?:${family}\\s+${given}|${given}\\s+${family}|${given})${honorifics}`);
-                } else {
-                    generated.push(`${tokenPattern(tokens[0])}${honorifics}`);
+            if ((template === "Japanese" || template === "Japanese 2") && tokens.length === 2) {
+                const first = buildToken(tokens[0], tokenPattern);
+                const second = buildToken(tokens[1], tokenPattern);
+                generated.push(`${first} ${second}`, `${second} ${first}`);
+                if (template === "Japanese 2") {
+                    generated.push(first);
                 }
                 continue;
             }
-
-            if (tokens.length >= 2) {
-                const first = tokenPattern(tokens[0]);
-                const last = tokenPattern(tokens[tokens.length - 1]);
-                const middle = tokens
-                    .slice(1, -1)
-                    .map((t) => `(?:${tokenPattern(t)}\\s+)?`)
-                    .join("");
-                generated.push(`(?:${first}\\s+${middle})?${last}`);
-            } else {
-                generated.push(tokenPattern(tokens[0]));
+            const result = [];
+            for (let i = 0; i < tokens.length; i++) {
+                result.push(buildToken(tokens[i], tokenPattern));
+                if (i < tokens.length - 1) {
+                    const a = cleanToken(tokens[i]).replace(/\.+$/, "");
+                    const b = cleanToken(tokens[i + 1]).replace(/\.+$/, "");
+                    const initials = /^[A-ZĀĒĪŌŪ]$/.test(a) && /^[A-ZĀĒĪŌŪ]$/.test(b);
+                    result.push(initials ? "(?:\\s*\\.\\s*| )" : " ");
+                }
             }
+            generated.push(result.join(""));
         }
-        return [...new Set(generated)].join("|");
+        const uniquePatterns = [...new Set(generated.filter(Boolean))];
+        if (!uniquePatterns.length) return "";
+        return `${boundaryStart}(?:${uniquePatterns.join("|")})${boundaryEnd}`;
+    }
+
+    function updateCandidateEdit(identityKey, value) {
+        const candidate = state.currentCandidates.find((item) => item.identityKey === identityKey);
+        if (!candidate) return false;
+        const editedValue = String(value || "").trim();
+        if (!editedValue || editedValue === candidate.phrase) delete state.settings.edits[identityKey];
+        else state.settings.edits[identityKey] = editedValue;
+        saveSettings();
+        return true;
     }
 
     function updateRegexPreview() {
         const editor = document.getElementById("fr-candidate-editor");
         const preview = document.getElementById("fr-regex-preview");
         if (!editor || !preview) return;
-        preview.value = generateRegexPatterns(editor.value, state.settings.activeTemplate || "Other");
+        preview.value = generateRegex(editor.value, state.settings.template);
     }
-
     // ---------------------------------------------------------------------
-    // FoxReplace matching and discovery helpers
+    // FoxReplace matching:
+    // - Input matching (direct and chain): allows matching within longer phrases without full-string anchors.
+    // - Output matching: requires 100% exact equality.
     // ---------------------------------------------------------------------
+    function foxReplaceURLMatches(pattern, url) {
+        const value = String(pattern || "").trim();
+        if (!value) return true;
+        if (value.startsWith("/")) {
+            const lastSlash = value.lastIndexOf("/");
+            if (lastSlash > 0) {
+                try {
+                    return new RegExp(value.slice(1, lastSlash), value.slice(lastSlash + 1)).test(url);
+                } catch {
+                    return false;
+                }
+            }
+        }
+        if (value.includes("*")) {
+            const escaped = value
+                .split("*")
+                .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+                .join(".*");
+            try {
+                return new RegExp(escaped, "i").test(url);
+            } catch {
+                return false;
+            }
+        }
+        return url.toLowerCase().includes(value.toLowerCase());
+    }
 
     function compileFoxReplaceRule(rule) {
         const input = String(rule.input || "");
-        const sensitive = Boolean(rule.caseSensitive);
-        const inputType = rule.inputType || "text";
+        const sensitive = rule.caseSensitive === true;
         const flags = sensitive ? "gu" : "giu";
-
-        if (inputType === "regexp") {
-            return new RegExp(input, flags);
-        }
-        if (inputType === "wholewords") {
-            const escaped = escapeRegExp(input);
-            return new RegExp(`(?<![A-Za-z0-9_])(?:${escaped})(?![A-Za-z0-9_])`, flags);
-        }
-        const escaped = escapeRegExp(input);
-        return new RegExp(escaped, flags);
+        if (rule.inputType === "regexp") return new RegExp(input, flags);
+        const escaped = input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
     }
 
-    function getCandidateFoxReplaceTokenCount(candidate, rule, text, matchMode = "input") {
+    function getPageMatchedFoxReplaceRules() {
+        const rules = [];
+        (state.foxReplaceDatabase.groups || []).forEach((group, groupIndex) => {
+            if (!group || group.enabled === false) return;
+            const urls = Array.isArray(group.urls) ? group.urls : [];
+            const siteMatches = !urls.length || urls.some((pattern) => foxReplaceURLMatches(pattern, location.href));
+            (group.substitutions || []).forEach((rule, ruleIndex) => {
+                if (!rule || rule.enabled === false || typeof rule.input !== "string" || !rule.input) return;
+                try {
+                    compileFoxReplaceRule({
+                        inputType: rule.inputType || "text",
+                        input: rule.input,
+                        caseSensitive: rule.caseSensitive
+                    });
+                    rules.push({
+                        group,
+                        rule,
+                        groupName: group.name || group.title || `Group ${groupIndex + 1}`,
+                        groupIndex,
+                        ruleIndex,
+                        ruleId: `${groupIndex}:${ruleIndex}`,
+                        siteMatches
+                    });
+                } catch (error) {
+                    console.warn("[WNC] Invalid FoxReplace rule:", groupIndex, ruleIndex, error);
+                }
+            });
+        });
+        return rules;
+    }
+
+    function normalizeComparableText(val) {
+        return String(val ?? "")
+            .normalize("NFKC")
+            .replace(/[’‘]/g, "'")
+            .replace(/\s+/g, " ")
+            .trim();
+    }
+
+    function countMatchedWordTokens(text) {
+        const matches = String(text || "").match(/[\p{L}\p{N}\p{M}_-]+/gu);
+        return matches ? matches.length : 0;
+    }
+
+    // Input matching: checks whether a rule's input pattern matches within `targetText` (longer phrases allowed).
+    function matchFoxReplaceInput(targetText, rule) {
+        const phrase = normalizeComparableText(targetText);
+        const inputText = String(rule?.input ?? "").trim();
+        if (!phrase || !inputText) return 0;
+
         try {
-            const normalize = (val) =>
-                String(val || "")
-                    .normalize("NFKC")
-                    .replace(/\s+/g, " ")
-                    .trim();
-            const phrase = String(candidate.phrase || "");
-            const left = normalize(phrase);
-            const right = normalize(text);
-
-            if (matchMode === "output") {
-                const equal = rule.caseSensitive === true ? left === right : left.toLowerCase() === right.toLowerCase();
-                return equal ? (phrase.match(/[A-Za-z0-9_]+/g) || []).length : 0;
+            if (rule.inputType === "regexp") {
+                const flags = rule.caseSensitive === true ? "gu" : "giu";
+                const rx = new RegExp(inputText, flags);
+                const found = phrase.match(rx);
+                if (!found || !found.length) return 0;
+                return Math.max(1, countMatchedWordTokens(found[0]));
             }
 
-            const inputType = rule.inputType || "text";
-            const flags = rule.caseSensitive === true ? "u" : "iu";
-
-            if (inputType === "regexp") {
-                const rx = new RegExp(text, flags);
-                const m = left.match(rx);
-                if (!m) return 0;
-                const matchedText = m[0] || left;
-                return (matchedText.match(/[A-Za-z0-9_]+/g) || []).length;
-            }
-
-            if (inputType === "wholewords") {
-                const escaped = escapeRegExp(right);
-                const wordRx = new RegExp(`(?<![A-Za-z0-9_])(?:${escaped})(?![A-Za-z0-9_])`, flags);
-                if (!wordRx.test(left)) return 0;
-                return (right.match(/[A-Za-z0-9_]+/g) || []).length;
-            }
-
-            const hay = rule.caseSensitive === true ? left : left.toLowerCase();
-            const needle = rule.caseSensitive === true ? right : right.toLowerCase();
-            if (!hay.includes(needle)) return 0;
-            return (right.match(/[A-Za-z0-9_]+/g) || []).length;
+            const normalizedInput = normalizeComparableText(inputText);
+            if (!normalizedInput) return 0;
+            const escaped = normalizedInput.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const flags = rule.caseSensitive === true ? "gu" : "giu";
+            const boundaryPattern = new RegExp(
+                `(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`,
+                flags
+            );
+            const found = phrase.match(boundaryPattern);
+            if (!found || !found.length) return 0;
+            return Math.max(1, countMatchedWordTokens(found[0]));
         } catch {
             return 0;
         }
+    }
+
+    // Output matching: 100% exact equality required exclusively for output matches.
+    function matchFoxReplaceOutputExact(targetText, rule) {
+        const phrase = normalizeComparableText(targetText);
+        const outputText = normalizeComparableText(rule?.output ?? "");
+        if (!phrase || !outputText) return 0;
+
+        const left = rule.caseSensitive === true ? phrase : phrase.toLowerCase();
+        const right = rule.caseSensitive === true ? outputText : outputText.toLowerCase();
+        if (left !== right) return 0;
+        return Math.max(1, countMatchedWordTokens(phrase));
     }
 
     function getCandidateFoxReplaceMatches(candidate) {
@@ -921,285 +1470,300 @@
 
         if (!phrase) return [];
 
-        const matchInput = (value, entry) =>
-            getCandidateFoxReplaceTokenCount({ phrase: String(value || "") }, entry.rule, entry.rule.input, "input");
-
-        const matchOutput = (value, entry) =>
-            getCandidateFoxReplaceTokenCount({ phrase: String(value || "") }, entry.rule, entry.rule.output, "output");
-
         const directMatches = rules
             .map((entry) => ({
                 entry,
-                tokenCount: matchInput(phrase, entry)
+                tokenMatchCount: matchFoxReplaceInput(phrase, entry.rule)
             }))
-            .filter((item) => item.tokenCount > 0)
-            .sort(
-                (a, b) =>
-                    b.tokenCount - a.tokenCount ||
-                    a.entry.groupIndex - b.entry.groupIndex ||
-                    a.entry.ruleIndex - b.entry.ruleIndex
-            )
-            .map((item) => ({
-                ...item.entry,
-                relation: "direct",
-                depth: 0
-            }));
+            .filter((item) => item.tokenMatchCount > 0);
 
-        const matches = [...directMatches];
-        const seenRuleIds = new Set(matches.map((m) => m.ruleId));
+        const outputMatches = rules
+            .map((entry) => ({
+                entry,
+                tokenMatchCount: matchFoxReplaceOutputExact(phrase, entry.rule)
+            }))
+            .filter((item) => item.tokenMatchCount > 0);
 
-        for (const entry of rules) {
-            if (seenRuleIds.has(entry.ruleId)) continue;
-            const outputTokenCount = matchOutput(phrase, entry);
-            if (outputTokenCount > 0) {
-                seenRuleIds.add(entry.ruleId);
-                matches.push({
+        const relationPriority = {
+            direct: 4,
+            chain: 3,
+            "duplicate output": 2,
+            output: 1
+        };
+
+        const results = new Map();
+
+        const addResult = (entry, relation, depth, rootId, tokenMatchCount = 0) => {
+            let result = results.get(entry.ruleId);
+
+            if (!result) {
+                result = {
                     ...entry,
-                    relation: "output",
-                    depth: 0
-                });
+                    relation,
+                    depth,
+                    tokenMatchCount,
+                    rootIds: []
+                };
+
+                results.set(entry.ruleId, result);
+            } else if (relationPriority[relation] > relationPriority[result.relation]) {
+                result.relation = relation;
+                result.depth = depth;
+                result.tokenMatchCount = tokenMatchCount;
             }
-        }
 
-        const frontier = matches
-            .map((m) => m.rule.output)
-            .filter((val) => typeof val === "string" && val.trim().length > 0);
-        const visitedOutputs = new Set([phrase]);
-        let depth = 1;
+            if (!result.rootIds.includes(rootId)) {
+                result.rootIds.push(rootId);
+            }
+        };
 
-        while (frontier.length > 0 && depth <= 4) {
-            const nextFrontier = [];
-            for (const currentValue of frontier) {
-                const normVal = currentValue;
-                if (visitedOutputs.has(normVal)) continue;
-                visitedOutputs.add(normVal);
+        for (const direct of directMatches) {
+            const rootId = direct.entry.ruleId;
 
-                for (const entry of rules) {
-                    if (seenRuleIds.has(entry.ruleId)) continue;
-                    const chainTokenCount = matchInput(currentValue, entry);
-                    if (chainTokenCount > 0) {
-                        seenRuleIds.add(entry.ruleId);
-                        matches.push({
-                            ...entry,
-                            relation: "chain",
-                            depth
-                        });
-                        if (typeof entry.rule.output === "string" && entry.rule.output.trim()) {
-                            nextFrontier.push(entry.rule.output);
-                        }
+            addResult(direct.entry, "direct", 0, rootId, direct.tokenMatchCount);
+
+            const queue = [];
+            const visitedValues = new Set();
+
+            const addDuplicateOutputs = (sourceEntry, depth) => {
+                const sourceOutput = String(sourceEntry.rule.output ?? "");
+
+                if (!sourceOutput) return;
+
+                for (const duplicateEntry of rules) {
+                    if (duplicateEntry.ruleId === sourceEntry.ruleId) continue;
+
+                    const duplicateOutput = normalizeComparableText(duplicateEntry.rule.output ?? "");
+                    const normalizedSourceOutput = normalizeComparableText(sourceOutput);
+                    const outputsMatch =
+                        sourceEntry.rule.caseSensitive === true && duplicateEntry.rule.caseSensitive === true
+                            ? normalizedSourceOutput === duplicateOutput
+                            : normalizedSourceOutput.toLocaleLowerCase() === duplicateOutput.toLocaleLowerCase();
+                    if (!outputsMatch) continue;
+                    addResult(duplicateEntry, "duplicate output", depth, rootId);
+                }
+            };
+
+            const initialOutput = String(direct.entry.rule.output ?? "");
+
+            addDuplicateOutputs(direct.entry, 0);
+
+            if (initialOutput) {
+                queue.push(initialOutput);
+            }
+
+            while (queue.length) {
+                const replacement = queue.shift();
+
+                if (!replacement || visitedValues.has(replacement)) {
+                    continue;
+                }
+
+                visitedValues.add(replacement);
+
+                for (const nextEntry of rules) {
+                    const tokenCount = matchFoxReplaceInput(replacement, nextEntry.rule);
+
+                    if (!tokenCount) continue;
+
+                    addResult(nextEntry, "chain", visitedValues.size, rootId, tokenCount);
+
+                    const nextOutput = String(nextEntry.rule.output ?? "");
+
+                    if (!nextOutput) continue;
+
+                    addDuplicateOutputs(nextEntry, visitedValues.size);
+
+                    if (!visitedValues.has(nextOutput)) {
+                        queue.push(nextOutput);
                     }
                 }
             }
-            frontier.length = 0;
-            frontier.push(...nextFrontier);
-            depth++;
         }
 
-        const outputOwners = matches
-            .map((match) => ({
-                rule: match.rule,
-                output: String(match.rule.output || "").trim()
-            }))
-            .filter((owner) => owner.output);
+        for (const outputMatch of outputMatches) {
+            const entry = outputMatch.entry;
 
-        for (const entry of rules) {
-            if (seenRuleIds.has(entry.ruleId)) continue;
-            const output = String(entry.rule.output || "").trim();
-            if (!output) continue;
-            const hasDuplicateOutput = outputOwners.some((owner) => {
-                if (owner.rule.caseSensitive === true && entry.rule.caseSensitive === true) {
-                    return owner.output === output;
-                }
-                return owner.output.toLowerCase() === output.toLowerCase();
-            });
-            if (hasDuplicateOutput) {
-                seenRuleIds.add(entry.ruleId);
-                matches.push({
-                    ...entry,
-                    relation: "duplicate-output",
-                    depth: 0
-                });
-            }
+            addResult(entry, "output", 0, entry.ruleId, outputMatch.tokenMatchCount);
         }
 
-        return matches;
+        const relationOrder = {
+            direct: 0,
+            chain: 1,
+            "duplicate output": 2,
+            output: 3
+        };
+
+        return [...results.values()].sort(
+            (a, b) =>
+                Number(b.siteMatches) - Number(a.siteMatches) ||
+                relationOrder[a.relation] - relationOrder[b.relation] ||
+                a.groupIndex - b.groupIndex ||
+                a.ruleIndex - b.ruleIndex
+        );
     }
 
-    function getDiscoveryCandidates(candidates) {
-        if (!Array.isArray(candidates) || !candidates.length) return [];
+    // ---------------------------------------------------------------------
+    // 3. Discovery grouping & within-group count sorting
+    // ---------------------------------------------------------------------
+    function normalizeDiscoveryTokens(candidate) {
+        const rawTokens =
+            Array.isArray(candidate.normalizedTokens) && candidate.normalizedTokens.length
+                ? candidate.normalizedTokens
+                : String(candidate.phrase || "").split(/\s+/);
+        const tokens = rawTokens
+            .map((token) =>
+                String(token || "")
+                    .normalize("NFKC")
+                    .toLocaleLowerCase()
+                    .replace(/[-‐‑‒–—\s]/g, "")
+            )
+            .filter(Boolean);
+        // These romanization forms are equivalent: I-ryeong, I ryeong, and Iryeong.
+        for (let index = 0; index < tokens.length - 1; index++) {
+            if (tokens[index] === "i" && tokens[index + 1] === "ryeong") {
+                tokens.splice(index, 2, "iryeong");
+                break;
+            }
+        }
+        return tokens;
+    }
 
-        const getCount = (cand) => cand.phraseCount ?? cand.occurrences ?? 0;
-        const compareByCountDesc = (a, b) =>
+    function getDiscoveryCandidates(originalCandidates) {
+        if (!originalCandidates.length) return [];
+        const candidates = originalCandidates.map((candidate) => ({
+            ...candidate,
+            discoveryTokens: normalizeDiscoveryTokens(candidate)
+        }));
+        const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
+        const compareMembers = (a, b) =>
             getCount(b) - getCount(a) ||
             (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
             String(a.phrase || "").localeCompare(String(b.phrase || ""));
 
-        if (!state.settings.discoverySortActive) {
-            return [...candidates].sort(compareByCountDesc).map((member, idx) => ({
+        if (state.settings.discoverySortActive === false) {
+            return [...candidates].sort(compareMembers).map((member, index) => ({
                 ...member,
-                familyId: `flat-${idx}`
+                familyId: `flat-${index}`,
+                familyTotalCount: getCount(member),
+                familyMaxCount: getCount(member)
             }));
         }
 
-        const getTokens = (cand) => {
-            if (Array.isArray(cand.normalizedTokens) && cand.normalizedTokens.length) {
-                return cand.normalizedTokens.map((t) => String(t).toLowerCase());
+        const parents = candidates.map((_, index) => index);
+        const find = (index) => {
+            let root = index;
+            while (parents[root] !== root) root = parents[root];
+            while (parents[index] !== index) {
+                const next = parents[index];
+                parents[index] = root;
+                index = next;
             }
-            return String(cand.phrase || "")
-                .toLowerCase()
-                .split(/\s+/)
-                .filter(Boolean);
+            return root;
+        };
+        const unite = (left, right) => {
+            const rootLeft = find(left);
+            const rootRight = find(right);
+            if (rootLeft !== rootRight) parents[rootRight] = rootLeft;
         };
 
-        const parent = candidates.map((_, idx) => idx);
-        const find = (x) => {
-            while (parent[x] !== x) {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            return x;
-        };
-        const union = (a, b) => {
-            const ra = find(a);
-            const rb = find(b);
-            if (ra !== rb) parent[rb] = ra;
-        };
-
-        const tokenToIndices = new Map();
-        candidates.forEach((cand, idx) => {
-            const toks = new Set(getTokens(cand));
-            for (const tok of toks) {
-                if (!tokenToIndices.has(tok)) tokenToIndices.set(tok, []);
-                tokenToIndices.get(tok).push(idx);
-            }
-        });
-
-        for (const indices of tokenToIndices.values()) {
-            for (let i = 1; i < indices.length; i++) {
-                union(indices[0], indices[i]);
+        for (let left = 0; left < candidates.length; left++) {
+            const leftTokens = candidates[left].discoveryTokens;
+            const leftSet = new Set(leftTokens);
+            for (let right = left + 1; right < candidates.length; right++) {
+                const rightTokens = candidates[right].discoveryTokens;
+                if (!leftTokens.length || !rightTokens.length) continue;
+                const sameRightToken = leftTokens[leftTokens.length - 1] === rightTokens[rightTokens.length - 1];
+                let sharedTokenCount = 0;
+                const rightSet = new Set(rightTokens);
+                for (const token of leftSet) {
+                    if (rightSet.has(token) && ++sharedTokenCount >= 2) break;
+                }
+                if (sameRightToken || sharedTokenCount >= 2) unite(left, right);
             }
         }
 
         const groupsByRoot = new Map();
-        candidates.forEach((cand, idx) => {
-            const root = find(idx);
+        candidates.forEach((candidate, index) => {
+            const root = find(index);
             if (!groupsByRoot.has(root)) groupsByRoot.set(root, []);
-            groupsByRoot.get(root).push(cand);
+            groupsByRoot.get(root).push(candidate);
         });
-
-        const groups = [...groupsByRoot.entries()].map(([rootKey, members], idx) => {
-            const sortedMembers = [...members].sort(compareByCountDesc);
-            return sortedMembers.map((member) => ({
+        const groups = [...groupsByRoot.entries()].map(([root, members]) => {
+            const sortedMembers = [...members].sort(compareMembers);
+            const totalCount = sortedMembers.reduce((sum, member) => sum + getCount(member), 0);
+            const maxCount = sortedMembers.reduce((max, member) => Math.max(max, getCount(member)), 0);
+            return {
+                root,
+                totalCount,
+                maxCount,
+                firstPos: Math.min(...sortedMembers.map((member) => member.firstPos ?? 0)),
+                members: sortedMembers
+            };
+        });
+        groups.sort(
+            (a, b) =>
+                b.totalCount - a.totalCount || b.maxCount - a.maxCount || a.firstPos - b.firstPos || a.root - b.root
+        );
+        return groups.flatMap((group, groupIndex) =>
+            group.members.map((member) => ({
                 ...member,
-                familyId: `family-${rootKey}-${idx}`
-            }));
-        });
-        groups.sort((a, b) => compareByCountDesc(a[0], b[0]));
-        return groups.flat();
+                familyId: `family-${group.root}-${groupIndex}`,
+                familyTotalCount: group.totalCount,
+                familyMaxCount: group.maxCount
+            }))
+        );
     }
 
     // ---------------------------------------------------------------------
-    // Pre-render classification & two-table layout
+    // UI rendering and scan orchestration
     // ---------------------------------------------------------------------
-
-    function isSecondaryMatchRelation(relation) {
-        return relation === "chain" || relation === "output" || relation === "duplicate-output";
-    }
-
-    function partitionCandidatesForTables(candidates) {
-        const primaryCandidates = [];
-        const secondaryCandidates = [];
-
-        for (const cand of candidates) {
-            const matches = getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
-            const seenInPrimary = new Set();
-            const seenInSecondary = new Set();
-            const directMatches = [];
-            const secondaryMatches = [];
-
-            for (const m of matches) {
-                const matchKey = `${m.ruleId}:${m.relation}:${m.depth ?? 0}`;
-                if (m.relation === "direct") {
-                    if (!seenInPrimary.has(matchKey)) {
-                        seenInPrimary.add(matchKey);
-                        directMatches.push(m);
-                    }
-                } else if (isSecondaryMatchRelation(m.relation)) {
-                    if (!seenInSecondary.has(matchKey)) {
-                        seenInSecondary.add(matchKey);
-                        secondaryMatches.push(m);
-                    }
-                }
-            }
-
-            if (directMatches.length > 0) {
-                primaryCandidates.push({
-                    ...cand,
-                    _resolvedMatches: directMatches
-                });
-            }
-
-            if (secondaryMatches.length > 0) {
-                secondaryCandidates.push({
-                    ...cand,
-                    _resolvedMatches: secondaryMatches
-                });
-            }
-        }
-
-        return { primaryCandidates, secondaryCandidates };
-    }
-
     function getVisibleFoxReplaceMatches(matches) {
         return matches;
     }
 
-    function renderCandidateTableBody(tbody, candidates, emptyMessage, includeRelationCol = false) {
+    function renderCandidateTableBody(tbody, candidates, relationMode, includeRelationColumn, emptyMessage) {
         if (!tbody) return;
-        tbody.innerHTML = "";
-        const colSpan = includeRelationCol ? 10 : 9;
-
-        if (!candidates.length) {
-            tbody.innerHTML = `<tr><td colspan="${colSpan}" style="text-align:center;color:#888;padding:15px;">${emptyMessage}</td></tr>`;
-            return;
-        }
-
-        const columns = includeRelationCol
-            ? ["group", "replace", "with", "type", "case", "rel", "status"]
-            : ["group", "replace", "with", "type", "case", "status"];
-
+        tbody.replaceChildren();
+        const colSpan = includeRelationColumn ? 10 : 9;
         const addCell = (row, value, title = "", className = "") => {
-            const td = document.createElement("td");
-            td.textContent = value == null || value === "" ? "—" : String(value);
-            if (title) td.title = title;
-            if (className) td.className = className;
-            row.appendChild(td);
-            return td;
+            const cell = document.createElement("td");
+            cell.textContent = value == null || value === "" ? "—" : String(value);
+            if (title) cell.title = title;
+            if (className) cell.className = className;
+            row.appendChild(cell);
+            return cell;
         };
-
+        let renderedCandidateCount = 0;
         let lastFamilyId = null;
         let familyBand = 1;
 
-        for (const cand of candidates) {
-            if (cand.familyId !== lastFamilyId) {
-                lastFamilyId = cand.familyId;
+        for (const candidate of candidates) {
+            const allMatches = candidate._foxReplaceMatches || getCandidateFoxReplaceMatches(candidate);
+            const matches = allMatches.filter((match) =>
+                relationMode === "direct" ? match.relation === "direct" : match.relation !== "direct"
+            );
+            if (!matches.length) continue;
+            renderedCandidateCount++;
+            if (candidate.familyId !== lastFamilyId) {
+                lastFamilyId = candidate.familyId;
                 familyBand = familyBand === 0 ? 1 : 0;
             }
-            const familyRowClass = familyBand === 0 ? "fr-family-even" : "fr-family-odd";
-
-            const name = state.settings.edits[cand.identityKey] ?? cand.phrase;
-            const matches = Array.isArray(cand._resolvedMatches)
-                ? cand._resolvedMatches
-                : getVisibleFoxReplaceMatches(getCandidateFoxReplaceMatches(cand));
-            const expanded = state.expandedCandidateIdentities.has(cand.identityKey);
+            const rowClass = familyBand === 0 ? "fr-family-even" : "fr-family-odd";
+            const name = state.settings.edits[candidate.identityKey] ?? candidate.phrase;
+            const expansionKey = `${candidate.identityKey}:${relationMode}`;
+            const expanded = state.expandedCandidateIdentities.has(expansionKey);
             const shownMatches = expanded ? matches : matches.slice(0, 1);
-            const ruleRows = shownMatches.length ? shownMatches : [null];
 
-            ruleRows.forEach((match, ruleRowIndex) => {
-                const tr = document.createElement("tr");
-                tr.className = familyRowClass;
-                if (ruleRowIndex === 0) {
-                    addCell(tr, String(cand.phraseCount));
+            shownMatches.forEach((match, matchIndex) => {
+                const row = document.createElement("tr");
+                row.className = rowClass;
+                if (matchIndex === 0) {
+                    addCell(
+                        row,
+                        `${candidate.phraseCount} / ${candidate.familyTotalCount ?? candidate.phraseCount}`,
+                        `Candidate count: ${candidate.phraseCount}; group total: ${candidate.familyTotalCount ?? candidate.phraseCount}`
+                    );
                     const nameCell = document.createElement("td");
                     const nameButton = document.createElement("button");
                     nameButton.type = "button";
@@ -1209,6 +1773,7 @@
                         "border:0;background:transparent;color:#8ab4f8;padding:2px 0;text-align:left;max-width:300px;width:100%;white-space:normal;overflow-wrap:anywhere;";
                     nameButton.addEventListener("click", async (event) => {
                         event.stopPropagation();
+                        state.selectedCandidateIdentity = candidate.identityKey;
                         const editor = document.getElementById("fr-candidate-editor");
                         if (editor) {
                             editor.value = name;
@@ -1227,9 +1792,7 @@
                         document.body.appendChild(area);
                         try {
                             area.select();
-                            if (!document.execCommand("copy")) {
-                                console.warn("[WNC] Candidate copy failed.");
-                            }
+                            document.execCommand("copy");
                         } catch (error) {
                             console.warn("[WNC] Candidate copy failed:", error);
                         } finally {
@@ -1237,8 +1800,7 @@
                         }
                     });
                     nameCell.appendChild(nameButton);
-                    tr.appendChild(nameCell);
-
+                    row.appendChild(nameCell);
                     const rulesCell = document.createElement("td");
                     if (matches.length > 1) {
                         const countButton = document.createElement("button");
@@ -1248,112 +1810,140 @@
                         countButton.setAttribute("aria-expanded", expanded ? "true" : "false");
                         countButton.addEventListener("click", (event) => {
                             event.stopPropagation();
-                            if (state.expandedCandidateIdentities.has(cand.identityKey)) {
-                                state.expandedCandidateIdentities.delete(cand.identityKey);
-                            } else {
-                                state.expandedCandidateIdentities.add(cand.identityKey);
-                            }
+                            if (state.expandedCandidateIdentities.has(expansionKey))
+                                state.expandedCandidateIdentities.delete(expansionKey);
+                            else state.expandedCandidateIdentities.add(expansionKey);
                             renderRows();
                         });
                         rulesCell.appendChild(countButton);
-                    } else {
-                        rulesCell.textContent = "";
                     }
-                    tr.appendChild(rulesCell);
+                    row.appendChild(rulesCell);
                 } else {
-                    addCell(tr, "");
-                    addCell(tr, "↳");
-                    const emptyRulesCell = document.createElement("td");
-                    emptyRulesCell.textContent = "";
-                    tr.appendChild(emptyRulesCell);
+                    addCell(row, "");
+                    addCell(row, "↳");
+                    addCell(row, "");
                 }
 
-                if (match) {
-                    const rule = match.rule;
-                    const type = rule.inputType === "regexp" ? "Rx" : rule.inputType === "wholewords" ? "Ww" : "Tx";
-                    addCell(tr, match.groupName, match.groupName, "fr-group-cell");
-                    const regexCell = document.createElement("td");
-                    regexCell.className = "fr-replace-text";
-                    tr.appendChild(regexCell);
-                    const regexButton = document.createElement("button");
-                    regexButton.type = "button";
-                    regexButton.textContent = rule.input;
-                    const relationship =
-                        match.relation === "direct"
-                            ? "Direct candidate input match"
+                const rule = match.rule;
+                const type = rule.inputType === "regexp" ? "Rx" : rule.inputType === "wholewords" ? "Ww" : "Tx";
+                addCell(row, match.groupName, match.groupName, "fr-group-cell");
+                const inputCell = document.createElement("td");
+                inputCell.className = "fr-replace-text";
+                const inputButton = document.createElement("button");
+                inputButton.type = "button";
+                inputButton.textContent = rule.input;
+                const relationText =
+                    match.relation === "direct"
+                        ? "Direct candidate input match"
+                        : match.relation === "output"
+                          ? "Candidate exactly matches rule output"
+                          : match.relation === "chain"
+                            ? `Replacement chain (step ${match.depth})`
+                            : "Duplicate output match";
+                const siteWarning = match.siteMatches ? "" : " Site restriction does not match this page.";
+                inputButton.title = `${relationText}.${siteWarning}`;
+                inputButton.style.cssText =
+                    "display:inline-block;border:0;background:transparent;color:inherit;padding:0;text-align:left;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;cursor:pointer;";
+                if (!match.siteMatches) inputButton.style.color = "#f44336";
+                inputCell.appendChild(inputButton);
+                row.appendChild(inputCell);
+                addCell(row, rule.output, rule.output, "fr-rule-text");
+                addCell(row, type);
+                addCell(row, rule.caseSensitive ? "Y" : "N");
+                if (includeRelationColumn) {
+                    const relationLabel =
+                        match.relation === "chain"
+                            ? `Chain ${match.depth}`
                             : match.relation === "output"
-                              ? "Candidate exactly matches rule output"
-                              : match.relation === "chain"
-                                ? `Replacement chain (step ${match.depth})`
-                                : "Duplicate output match (exact output equality)";
-                    const siteWarning = match.siteMatches
-                        ? ""
-                        : " [Site mismatch warning: rule does not match this site]";
-                    regexButton.title = `${relationship}${siteWarning}`;
-                    regexButton.style.cssText =
-                        "display:inline-block;border:0;background:transparent;color:inherit;padding:0;text-align:left;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;cursor:pointer;";
-                    if (!match.siteMatches) regexButton.style.color = "#f44336";
-                    regexCell.appendChild(regexButton);
-                    addCell(tr, rule.output, rule.output, "fr-rule-text");
-                    addCell(tr, type);
-                    addCell(tr, rule.caseSensitive ? "Y" : "N");
-                    if (includeRelationCol) {
-                        const relLabel =
-                            match.relation === "direct"
-                                ? "Direct"
-                                : match.relation === "chain"
-                                  ? `Chain ${match.depth}`
-                                  : match.relation === "output"
-                                    ? "Output"
-                                    : "Duplicate Output";
-                        addCell(tr, relLabel, `${relationship}${siteWarning}`);
-                    }
-                    const statusCell = document.createElement("td");
-                    statusCell.textContent = match.siteMatches ? "●" : "⚠";
-                    statusCell.style.color = match.siteMatches ? "#4caf50" : "#f44336";
-                    statusCell.title = match.siteMatches
-                        ? "Rule matches this page and the site is allowed"
-                        : "Site mismatch warning: rule matches this page, but site restrictions do not match";
-                    statusCell.style.textAlign = "center";
-                    tr.appendChild(statusCell);
-                } else {
-                    addCell(tr, "", "", "fr-group-cell");
-                    const emptyReplaceCell = document.createElement("td");
-                    emptyReplaceCell.className = "fr-replace-text";
-                    tr.appendChild(emptyReplaceCell);
-                    columns.slice(2).forEach(() => addCell(tr, ""));
+                              ? "Output"
+                              : "Duplicate";
+                    addCell(row, relationLabel, relationText);
                 }
-                tbody.appendChild(tr);
+                const statusCell = document.createElement("td");
+                statusCell.textContent = match.siteMatches ? "●" : "●";
+                statusCell.style.color = match.siteMatches ? "#4caf50" : "#f44336";
+                statusCell.title = match.siteMatches
+                    ? "Rule matches this page and the site is allowed"
+                    : "Site mismatch warning: rule matches this page, but site restrictions do not match";
+                statusCell.style.textAlign = "center";
+                row.appendChild(statusCell);
+                tbody.appendChild(row);
             });
+        }
+        if (!renderedCandidateCount) {
+            const emptyRow = document.createElement("tr");
+            const emptyCell = document.createElement("td");
+            emptyCell.colSpan = colSpan;
+            emptyCell.style.cssText = "text-align:center;color:#888;padding:15px;";
+            emptyCell.textContent = emptyMessage;
+            emptyRow.appendChild(emptyCell);
+            tbody.appendChild(emptyRow);
         }
     }
 
-    function updateDiscoverySortButtonUI() {
-        const btn = document.getElementById("fr-discovery-sort");
-        if (!btn) return;
-        const active = Boolean(state.settings.discoverySortActive);
-        btn.classList.toggle("active", active);
-        btn.setAttribute("aria-pressed", active ? "true" : "false");
-        btn.title = active
-            ? "Discovery Sort ON (grouped by shared name tokens) — click to switch to frequency sort"
-            : "Discovery Sort OFF (sorted by frequency only) — click to group related name families";
+    function renderRows() {
+        const primaryBody = document.getElementById("fr-rows");
+        const secondaryBody = document.getElementById("fr-secondary-rows");
+        if (!primaryBody) return;
+        const version = ++state.renderVersion;
+        const candidates = getDiscoveryCandidates(state.currentCandidates).map((candidate) => ({
+            ...candidate,
+            _foxReplaceMatches: getCandidateFoxReplaceMatches(candidate)
+        }));
+        renderCandidateTableBody(primaryBody, candidates, "direct", false, "No direct FoxReplace matches found.");
+        const sortButton = document.getElementById("fr-discovery-sort");
+        if (sortButton) {
+            const active = state.settings.discoverySortActive !== false;
+            sortButton.textContent = "↕";
+            sortButton.setAttribute("aria-pressed", active ? "true" : "false");
+            sortButton.title = active
+                ? "Discovery Sort ON: group by normalized right token or 2+ shared tokens; groups ordered by total count. Click for frequency-only sort."
+                : "Discovery Sort OFF: frequency-only sort. Click to group related names.";
+        }
+        // Defer the second table until after the browser has committed the first table's DOM.
+        const renderSecondary = () => {
+            if (version !== state.renderVersion) return;
+            renderCandidateTableBody(
+                secondaryBody,
+                candidates,
+                "secondary",
+                true,
+                "No chain, output, or duplicate matches found."
+            );
+        };
+        if (typeof requestAnimationFrame === "function")
+            requestAnimationFrame(() => requestAnimationFrame(renderSecondary));
+        else setTimeout(renderSecondary, 0);
     }
 
-    function renderRows() {
-        const primaryTbody = document.getElementById("fr-rows");
-        const secondaryTbody = document.getElementById("fr-chain-dup-rows");
-        if (!primaryTbody && !secondaryTbody) return;
-
-        const orderedCandidates = getDiscoveryCandidates(state.currentCandidates);
-        const { primaryCandidates, secondaryCandidates } = partitionCandidatesForTables(orderedCandidates);
-
-        const primaryCountEl = document.getElementById("fr-primary-count");
-        const secondaryCountEl = document.getElementById("fr-secondary-count");
-        if (primaryCountEl) primaryCountEl.textContent = String(primaryCandidates.length);
-        if (secondaryCountEl) secondaryCountEl.textContent = String(secondaryCandidates.length);
-
-        renderCandidateTableBody(primaryTbody, primaryCandidates, "No direct FoxReplace matches found.", false);
-        renderCandidateTableBody(secondaryTbody, secondaryCandidates, "No chain matches or output duplicates.", true);
+    function renderManualExclusionList() {
+        const list = document.getElementById("fr-manual-filter-list");
+        if (!list) return;
+        list.replaceChildren();
+        const entries = state.settings.manualExclusions || [];
+        list.hidden = entries.length === 0;
+        for (const entry of entries) {
+            const chip = document.createElement("span");
+            chip.className = "fr-filter-chip";
+            const label = document.createElement("span");
+            label.textContent = entry;
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.textContent = "×";
+            remove.title = `Remove manual exclusion: ${entry}`;
+            remove.addEventListener("click", () => {
+                state.settings.manualExclusions = state.settings.manualExclusions.filter((item) => item !== entry);
+                saveSettings();
+                state.currentCandidates = processCandidates(
+                    state.accumulatedOccurrences,
+                    state.accumulatedLowercaseEvidence
+                );
+                renderManualExclusionList();
+                renderRows();
+            });
+            chip.append(label, remove);
+            list.appendChild(chip);
+        }
     }
 
     function renderAccumulatedScan() {
@@ -1362,30 +1952,46 @@
         renderRows();
     }
 
-    function runScan(root = document.body) {
+    function getScannedNodeId(node) {
+        if (!node) return "none";
+        if (!scannedNodeIds.has(node)) scannedNodeIds.set(node, nextScannedNodeId++);
+        return scannedNodeIds.get(node);
+    }
+
+    function getOccurrenceScanKey(occurrence) {
+        const getNodeId = getScannedNodeId;
+
+        const segments = occurrence.sourceSegments || [];
+        if (segments.length) {
+            return [
+                occurrence.phrase,
+                ...segments.map((segment) => `${getNodeId(segment.sourceNode)}:${segment.startPos}-${segment.endPos}`)
+            ].join("|");
+        }
+
+        return [occurrence.phrase, ...(occurrence.sourceNodes || []).map(getNodeId)].join("|");
+    }
+
+    function runScan() {
         if (state.isScanning) return;
         state.isScanning = true;
         try {
-            const extracted = extractPageTextSegments(root);
-            const existingKeys = new Set(state.accumulatedOccurrences.map(getOccurrenceScanKey));
+            const extracted = extractVisibleText(document.body);
+            const existingKeys = new Set(state.accumulatedOccurrences.map((occurrence) => occurrence.scanKey));
+            let position = state.accumulatedOccurrences.reduce(
+                (max, occurrence) => Math.max(max, (occurrence.position ?? -1) + 1),
+                0
+            );
             const newOccurrences = [];
-            let position = state.accumulatedOccurrences.length;
 
-            let prevRunEndedWithSentenceBoundary = true;
-            for (let runIdx = 0; runIdx < extracted.segments.length; runIdx++) {
-                const run = extracted.segments[runIdx];
+            for (const run of extracted.segments) {
                 const runNodes = run.segments.map((segment) => segment.node);
-                const evidenceKey = `${getScannedTextNodeId(runNodes[0])}:${run.text}`;
+                const evidenceKey = `${getScannedNodeId(runNodes[0])}:${run.text}`;
                 if (!state.lowercaseEvidenceScanKeys.has(evidenceKey)) {
                     collectLowercaseEvidence(run.text, state.accumulatedLowercaseEvidence);
                     state.lowercaseEvidenceScanKeys.add(evidenceKey);
                 }
-                const runOptions = {
-                    isFirstRun: runIdx === 0,
-                    precededBySentenceBoundary: prevRunEndedWithSentenceBoundary,
-                    atBlockBoundary: runIdx > 0 && !prevRunEndedWithSentenceBoundary
-                };
-                const occurrences = extractOccurrences(run.text, runNodes[0] || null, runOptions);
+                const occurrences = extractRunOccurrences(run);
                 for (const occurrence of occurrences) {
                     occurrence.sourceNodes = runNodes;
                     const scanKey = getOccurrenceScanKey(occurrence);
@@ -1395,322 +2001,222 @@
                     occurrence.position = position++;
                     newOccurrences.push(occurrence);
                 }
-                prevRunEndedWithSentenceBoundary = endsWithSentenceBoundary(run.text);
             }
 
-            if (newOccurrences.length > 0) {
-                state.accumulatedOccurrences.push(...newOccurrences);
-            }
+            state.accumulatedOccurrences.push(...newOccurrences);
             renderAccumulatedScan();
         } finally {
             state.isScanning = false;
         }
     }
 
-    function importFoxReplaceJSONFile(file) {
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            try {
-                const parsed = JSON.parse(String(reader.result || "{}"));
-                const saved = saveFoxReplaceDatabase(parsed);
-                const totalRules = saved.groups.reduce(
-                    (sum, g) => sum + (Array.isArray(g.substitutions) ? g.substitutions.length : 0),
-                    0
-                );
-                console.info(`[WNC] Imported ${saved.groups.length} FoxReplace groups (${totalRules} rules).`);
-                state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
-                renderRows();
-            } catch (error) {
-                console.error("[WNC] Failed to import FoxReplace JSON:", error);
-            }
-        };
-        reader.readAsText(file);
-    }
-
-    function ensureFoxReplaceFilePicker() {
-        if (state.foxReplaceFilePicker && state.foxReplaceFilePicker.isConnected) {
-            return state.foxReplaceFilePicker;
-        }
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json,application/json";
-        input.style.display = "none";
-        input.addEventListener("change", () => {
-            const file = input.files && input.files[0];
-            if (file) importFoxReplaceJSONFile(file);
-            input.value = "";
-        });
-        (document.body || document.documentElement).appendChild(input);
-        state.foxReplaceFilePicker = input;
-        return input;
-    }
-
-    function applyPanelPosition(panel) {
-        if (!panel) return;
-        const pos = state.settings.panelPos || {};
-        panel.style.top = `${Number.isFinite(pos.top) ? pos.top : 24}px`;
-        if (Number.isFinite(pos.left)) {
-            panel.style.left = `${pos.left}px`;
-            panel.style.right = "auto";
-        } else {
-            panel.style.right = `${Number.isFinite(pos.right) ? pos.right : 24}px`;
-            panel.style.left = "auto";
-        }
-    }
-
-    function setupDrag(panel, handle) {
-        if (state.dragController && typeof state.dragController.destroy === "function") {
-            state.dragController.destroy();
-        }
-        let dragging = false;
-        let startX = 0;
-        let startY = 0;
-        let origLeft = 0;
-        let origTop = 0;
-
-        const onMouseDown = (event) => {
-            if (event.button !== 0 || event.target.closest("button, input, select, textarea")) return;
-            dragging = true;
-            const rect = panel.getBoundingClientRect();
-            startX = event.clientX;
-            startY = event.clientY;
-            origLeft = rect.left;
-            origTop = rect.top;
-            panel.style.left = `${origLeft}px`;
-            panel.style.top = `${origTop}px`;
-            panel.style.right = "auto";
-            document.body.style.userSelect = "none";
-        };
-
-        const onMouseMove = (event) => {
-            if (!dragging) return;
-            const nextLeft = Math.max(0, origLeft + (event.clientX - startX));
-            const nextTop = Math.max(0, origTop + (event.clientY - startY));
-            panel.style.left = `${nextLeft}px`;
-            panel.style.top = `${nextTop}px`;
-        };
-
-        const onMouseUp = () => {
-            if (!dragging) return;
-            dragging = false;
-            document.body.style.userSelect = "";
-            const rect = panel.getBoundingClientRect();
-            state.settings.panelPos = {
-                top: Math.round(rect.top),
-                left: Math.round(rect.left),
-                right: null
-            };
-            saveSettings();
-        };
-
-        handle.addEventListener("mousedown", onMouseDown);
-        document.addEventListener("mousemove", onMouseMove);
-        document.addEventListener("mouseup", onMouseUp);
-
-        state.dragController = {
-            destroy() {
-                handle.removeEventListener("mousedown", onMouseDown);
-                document.removeEventListener("mousemove", onMouseMove);
-                document.removeEventListener("mouseup", onMouseUp);
-            }
-        };
-    }
-
-    function ensurePanel() {
-        let panel = document.getElementById(PANEL_ID);
-        if (panel) return panel;
-
-        panel = document.createElement("div");
-        panel.id = PANEL_ID;
-        panel.innerHTML = `
-        <style>
+    function ensureStyle() {
+        if (document.getElementById(STYLE_ID)) return;
+        const style = document.createElement("style");
+        style.id = STYLE_ID;
+        style.textContent = `
             #${PANEL_ID} {
                 position: fixed;
-                top: 24px;
-                right: 24px;
                 z-index: 2147483647;
-                width: 980px;
-                max-width: calc(100vw - 24px);
-                max-height: calc(100vh - 32px);
-                background: #181a1f;
-                color: #e6e9ef;
-                border: 1px solid #2e333d;
-                border-radius: 8px;
-                box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-                font: 12px/1.4 Arial, sans-serif;
                 display: flex;
                 flex-direction: column;
+                width: fit-content;
+                max-width: calc(100vw - 24px);
+                height: min(850px, calc(100vh - 24px));
+                max-height: calc(100vh - 24px);
                 overflow: hidden;
+                resize: both;
+                min-width: min(560px, calc(100vw - 24px));
+                min-height: min(300px, calc(100vh - 24px));
+                box-sizing: border-box;
+                background: #1c1e22 !important;
+                color: #e8eaf0 !important;
+                border: 1px solid #45484e;
+                border-radius: 6px;
+                box-shadow: 0 5px 24px rgba(0, 0, 0, 0.5);
+                font:
+                    12px/1.15 Arial,
+                    sans-serif;
+                color-scheme: dark;
             }
-            #${PANEL_ID}.minimized .fr-body {
-                display: none;
+            #${PANEL_ID} *,
+            #${PANEL_ID} *::before,
+            #${PANEL_ID} *::after {
+                box-sizing: border-box;
             }
-            #${PANEL_ID} .fr-header {
+            #${PANEL_ID}.fr-minimized {
+                width: max-content;
+                height: auto;
+                min-width: 0;
+                min-height: 0;
+                max-height: none;
+                resize: none;
+            }
+            #${PANEL_ID} .fr-head {
                 display: flex;
                 align-items: center;
-                gap: 6px;
-                padding: 8px 10px;
-                background: #20232a;
-                border-bottom: 1px solid #2e333d;
+                gap: 4px;
+                padding: 3px 5px;
+                min-height: 30px;
+                flex-wrap: nowrap;
+                min-width: 0;
+                flex-shrink: 0;
+                overflow: visible;
+                white-space: nowrap;
+                background: #292c32;
+                border-bottom: 1px solid #45484e;
                 cursor: move;
                 user-select: none;
             }
-            #${PANEL_ID} .fr-title {
-                font-weight: 700;
-                font-size: 13px;
-                margin-right: auto;
-            }
-            #${PANEL_ID} .fr-discovery-btn {
-                display: inline-flex;
-                align-items: center;
-                padding: 2px 7px;
-                border: 1px solid #3c4352;
+            #${PANEL_ID} .fr-candidate-editor {
+                min-width: 160px;
+                max-width: none;
+                flex: 1 1 auto;
+                padding: 2px 6px;
+                border: 1px solid #555;
                 border-radius: 3px;
-                background: #2b303b;
-                color: #b8beca;
+                background: #101216;
+                color: #e8eaf0;
+                font: 12px/1.2 Arial, sans-serif;
+            }
+            #${PANEL_ID} .fr-discovery-sort-btn {
+                border-color: #6b7280;
+                background: #1e2430;
+                color: #c7d2fe;
+                min-width: 25px;
+                padding: 2px 5px;
+                font-size: 14px;
+            }
+            #${PANEL_ID} #fr-manual-filter-input {
+                width: 108px;
+                min-width: 82px;
+                padding: 2px 4px;
+                border: 1px solid #555;
+                border-radius: 3px;
+                background: #101216;
+                color: #e8eaf0;
                 font: 11px/1.2 Arial, sans-serif;
-                cursor: pointer;
             }
-            #${PANEL_ID} .fr-discovery-btn.active {
-                border-color: #4c6b9a;
-                background: #222c3a;
-                color: #8ab4f8;
-            }
-            #${PANEL_ID} button {
-                background: #2b303b;
-                color: #e6e9ef;
-                border: 1px solid #3c4352;
-                border-radius: 4px;
-                padding: 3px 8px;
-                cursor: pointer;
-                font-size: 12px;
-            }
-            #${PANEL_ID} button:hover {
-                background: #363c4a;
-            }
-            #${PANEL_ID} .fr-body {
-                display: flex;
-                flex-direction: column;
-                min-height: 0;
-                flex: 1;
-            }
-            #${PANEL_ID} .fr-editor-row {
-                display: flex;
-                gap: 6px;
-                padding: 8px 10px;
-                border-bottom: 1px solid #2a2e37;
-                background: #1c1f26;
-            }
-            #${PANEL_ID} .fr-editor-row input {
-                flex: 1;
-                background: #121418;
-                color: #e6e9ef;
-                border: 1px solid #363c4a;
-                border-radius: 4px;
-                padding: 5px 8px;
-                font-family: Consolas, monospace;
-                font-size: 12px;
-            }
-            #${PANEL_ID} .fr-templates {
+            #${PANEL_ID} .fr-filter-list {
                 display: flex;
                 flex-wrap: wrap;
-                gap: 5px;
-                padding: 6px 10px;
-                border-bottom: 1px solid #2a2e37;
-                background: #1b1e24;
+                gap: 3px;
+                padding: 3px 5px;
+                background: #1c1e22;
+                border-bottom: 1px solid #2e3137;
+                flex-shrink: 0;
             }
-            #${PANEL_ID} .fr-filter-editor {
-                display: inline-flex;
-                align-items: center;
-                gap: 4px;
-                margin-right: 4px;
-            }
-            #${PANEL_ID} .fr-filter-editor input {
-                width: 118px;
-                min-width: 90px;
-                background: #121418;
-                color: #e6e9ef;
-                border: 1px solid #363c4a;
-                border-radius: 4px;
-                padding: 4px 6px;
-                font: 11px Arial, sans-serif;
-            }
-            #${PANEL_ID} .fr-filter-editor button {
-                padding: 3px 6px;
-            }
+            #${PANEL_ID} .fr-filter-list[hidden] { display: none; }
             #${PANEL_ID} .fr-filter-chip {
                 display: inline-flex;
                 align-items: center;
                 gap: 3px;
-                padding: 2px 5px;
-                border: 1px solid #414957;
-                border-radius: 10px;
-                background: #252a33;
-                color: #cbd3df;
+                padding: 1px 4px;
+                border: 1px solid #555;
+                border-radius: 3px;
+                color: #cbd5e1;
                 font-size: 10px;
-                white-space: nowrap;
             }
             #${PANEL_ID} .fr-filter-chip button {
-                border: 0;
                 padding: 0 2px;
+                border: 0;
                 background: transparent;
-                color: #e6a0a0;
-                font-size: 11px;
-                line-height: 1;
+                color: #fca5a5;
             }
-            #${PANEL_ID} .fr-templates button.active {
-                background: #3b6ea5;
-                border-color: #5b92cf;
+            #${PANEL_ID} button,
+            #${PANEL_ID} select {
+                padding: 2px 6px;
+                border: 1px solid #555;
+                border-radius: 3px;
+                background: #101216;
                 color: #fff;
+                font:
+                    11px/1 Arial,
+                    sans-serif;
+                cursor: pointer;
+            }
+            #${PANEL_ID} button:hover {
+                background: #363940;
             }
             #${PANEL_ID} .fr-regex-preview-row {
                 display: flex;
-                gap: 6px;
-                padding: 6px 10px;
-                border-bottom: 1px solid #2a2e37;
-                background: #191c22;
-            }
-            #${PANEL_ID} .fr-regex-preview-row input {
-                flex: 1;
-                background: #121418;
-                color: #9cdcfe;
-                border: 1px solid #323846;
-                border-radius: 4px;
-                padding: 4px 8px;
-                font-family: Consolas, monospace;
-                font-size: 12px;
-            }
-            #${PANEL_ID} .fr-tables-stack {
-                overflow: auto;
-                max-height: 460px;
-                flex: 1;
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-                padding: 8px 10px 10px;
-            }
-            #${PANEL_ID} .fr-section-heading {
-                display: flex;
                 align-items: center;
-                justify-content: space-between;
-                font-size: 11px;
-                font-weight: 700;
-                color: #c7cedb;
-                padding: 4px 6px;
-                background: #20242c;
-                border: 1px solid #2d323d;
-                border-radius: 4px;
+                gap: 5px;
+                min-width: 0;
+                padding: 4px 8px;
+                flex-shrink: 0;
+                background: #1c1e22;
+                border-bottom: 1px solid #45484e;
+            }
+            #${PANEL_ID} #fr-regex-preview {
+                flex: 1;
+                min-width: 0;
+                width: 100%;
+                padding: 3px 5px;
+                border: 1px solid #555;
+                border-radius: 3px;
+                background: #101216;
+                color: #ce9178;
+                font:
+                    11px ui-monospace,
+                    monospace;
+            }
+            #${PANEL_ID}.fr-minimized .fr-regex-preview-row,
+            #${PANEL_ID}.fr-minimized #fr-template,
+            #${PANEL_ID}.fr-minimized #fr-scan,
+            #${PANEL_ID}.fr-minimized #fr-empty,
+            #${PANEL_ID}.fr-minimized #fr-manual-filter-input,
+            #${PANEL_ID}.fr-minimized #fr-manual-filter-add,
+            #${PANEL_ID}.fr-minimized #fr-tables,
+            #${PANEL_ID}.fr-minimized #fr-manual-filter-list {
+                display: none;
+            }
+            #${PANEL_ID} .fr-tables {
+                display: flex;
+                flex: 1 1 auto;
+                flex-direction: column;
+                min-width: 0;
+                min-height: 0;
+                overflow: hidden;
+                gap: 3px;
             }
             #${PANEL_ID} .fr-tablewrap {
+                flex: 1 1 50%;
+                min-width: 0;
+                min-height: 0;
+                width: 100%;
                 overflow: auto;
-                max-height: 220px;
-                border: 1px solid #2a2e37;
-                border-radius: 4px;
+                background: #1c1e22;
+                scrollbar-gutter: stable;
+            }
+            #${PANEL_ID} .fr-table-heading {
+                flex: 0 0 auto;
+                padding: 2px 5px;
+                color: #aeb7c5;
+                background: #25282e;
+                font-size: 10px;
+                border-bottom: 1px solid #45484e;
             }
             #${PANEL_ID} table {
-                width: 100%;
+                width: max-content;
+                min-width: 0;
+                table-layout: auto;
                 border-collapse: collapse;
+                border-spacing: 0;
+                font:
+                    12px/1.15 Arial,
+                    sans-serif;
+            }
+            #${PANEL_ID} th,
+            #${PANEL_ID} td {
+                width: fit-content;
+                max-width: 360px;
+                padding: 2px 4px;
+                margin: 0;
+                overflow: hidden;
+                text-align: left;
+                border-bottom: 1px solid #2e3137;
+                vertical-align: middle;
             }
             #${PANEL_ID} th {
                 position: sticky;
@@ -1734,220 +2240,176 @@
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
-            #${PANEL_ID} th, #${PANEL_ID} td {
-                border-bottom: 1px solid #262a32;
-                padding: 5px 6px;
-                text-align: left;
-                vertical-align: top;
+            #${PANEL_ID} .fr-replace-text button {
+                display: inline-block !important;
+                max-width: 280px !important;
+                white-space: nowrap !important;
+                vertical-align: middle;
             }
-            #${PANEL_ID} td.fr-rule-text {
-                max-width: 220px;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-        </style>
-        <div class="fr-header" id="fr-drag-handle">
-            <span class="fr-title">Webnovel Cleaner</span>
-            <button id="fr-discovery-sort" type="button" class="fr-discovery-btn">Discovery Sort</button>
+        `;
+        document.head.appendChild(style);
+    }
+
+    function createPanel() {
+        if (document.getElementById(PANEL_ID)) return;
+        ensureStyle();
+        const panel = document.createElement("div");
+        panel.id = PANEL_ID;
+        panel.style.left = `${Math.max(0, state.settings.x)}px`;
+        panel.style.top = `${Math.max(0, state.settings.y)}px`;
+        if (state.settings.panelSize?.width) panel.style.width = `${state.settings.panelSize.width}px`;
+        if (state.settings.panelSize?.height) panel.style.height = `${state.settings.panelSize.height}px`;
+        panel.innerHTML = `
+        <div class="fr-head">
+            <input
+                id="fr-candidate-editor"
+                class="fr-candidate-editor"
+                type="text"
+                placeholder="Select a candidate..."
+                title="Edit candidate name for regex generation"
+            />
+            <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
+            <input id="fr-manual-filter-input" type="text" placeholder="Exclude phrase" title="Manually exclude this phrase from candidate results" />
+            <button id="fr-manual-filter-add" type="button" title="Add manual exclusion">Add</button>
+            <select id="fr-template" title="Template">
+                    ${TEMPLATES.map(
+                        (t) =>
+                            `<option value="${t}" ${t === state.settings.template ? "selected" : ""}>${{ Other: "Ot", Korean: "Kr", K2: "K2", Japanese: "Jp", "Japanese 2": "J2" }[t] || t.slice(0, 2)}</option>`
+                    ).join("")}
+                </select>
+            <button id="fr-discovery-sort" class="fr-discovery-sort-btn" type="button" aria-pressed="true" title="Discovery Sort">↕</button>
             <button id="fr-scan" title="Scan the page">🔍</button>
-            <button id="fr-import-json" type="button" title="Import FoxReplace JSON">JSON</button>
             <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
         </div>
-        <div class="fr-body">
-            <div class="fr-editor-row">
-                <input id="fr-candidate-editor" type="text" placeholder="Selected candidate / text for regex generation" />
+        <div id="fr-manual-filter-list" class="fr-filter-list" hidden></div>
+        <div class="fr-regex-preview-row">
+            <input
+                id="fr-regex-preview"
+                type="text"
+                readonly
+                placeholder="Generated regex preview"
+                title="Generated regular expression"
+            />
+            <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
+        </div>
+        <div class="fr-tables" id="fr-tables">
+            <div class="fr-tablewrap" id="fr-primary-wrap">
+                <div class="fr-table-heading">1. Direct FoxReplace Matches</div>
+                <table id="fr-table">
+                    <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
+                    <tbody id="fr-rows"></tbody>
+                </table>
             </div>
-            <div class="fr-templates" id="fr-templates">
-                <div class="fr-filter-editor" title="Manually exclude matching candidate words or phrases">
-                    <input id="fr-filter-word" type="text" placeholder="Add filter word" aria-label="Word or phrase to filter" />
-                    <button id="fr-filter-add" type="button" title="Add word or phrase to filter">Add</button>
-                </div>
-                <span id="fr-filter-list" style="display: contents;"></span>
-            </div>
-            <div class="fr-regex-preview-row">
-                <input
-                    id="fr-regex-preview"
-                    type="text"
-                    readonly
-                    placeholder="Generated regex preview"
-                    title="Generated regular expression"
-                />
-                <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
-            </div>
-            <div class="fr-tables-stack" id="fr-tablewrap">
-                <div class="fr-section-heading">
-                    <span>1. Candidate Matches</span>
-                    <span id="fr-primary-count">0</span>
-                </div>
-                <div class="fr-tablewrap">
-                    <table id="fr-table">
-                        <thead>
-                            <tr>
-                                <th>Ct</th>
-                                <th>Name</th>
-                                <th>R</th>
-                                <th class="fr-group-col">Group</th>
-                                <th>Replace</th>
-                                <th>With</th>
-                                <th>Ty</th>
-                                <th>Cs</th>
-                                <th>St</th>
-                            </tr>
-                        </thead>
-                        <tbody id="fr-rows"></tbody>
-                    </table>
-                </div>
-
-                <div class="fr-section-heading">
-                    <span>2. Chain Matches &amp; Output Duplicates</span>
-                    <span id="fr-secondary-count">0</span>
-                </div>
-                <div class="fr-tablewrap">
-                    <table id="fr-chain-dup-table">
-                        <thead>
-                            <tr>
-                                <th>Ct</th>
-                                <th>Name</th>
-                                <th>R</th>
-                                <th class="fr-group-col">Group</th>
-                                <th>Replace</th>
-                                <th>With</th>
-                                <th>Ty</th>
-                                <th>Cs</th>
-                                <th>Rel</th>
-                                <th>St</th>
-                            </tr>
-                        </thead>
-                        <tbody id="fr-chain-dup-rows"></tbody>
-                    </table>
-                </div>
+            <div class="fr-tablewrap" id="fr-secondary-wrap">
+                <div class="fr-table-heading">2. Chain, Output &amp; Duplicate Matches / Warnings</div>
+                <table id="fr-secondary-table">
+                    <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
+                    <tbody id="fr-secondary-rows"></tbody>
+                </table>
             </div>
         </div>
-        `;
+    `;
+        document.body.appendChild(panel);
+        if (state.settings.minimized) panel.classList.add("fr-minimized");
+        const initialRect = panel.getBoundingClientRect();
+        const initialLeft = Math.min(Math.max(0, state.settings.x), Math.max(0, window.innerWidth - initialRect.width));
+        const initialTop = Math.min(
+            Math.max(0, state.settings.y),
+            Math.max(0, window.innerHeight - initialRect.height)
+        );
+        panel.style.left = `${initialLeft}px`;
+        panel.style.top = `${initialTop}px`;
+        state.settings.x = initialLeft;
+        state.settings.y = initialTop;
 
-        (document.body || document.documentElement).appendChild(panel);
-        applyPanelPosition(panel);
-        if (state.settings.minimized) panel.classList.add("minimized");
-        setupDrag(panel, panel.querySelector("#fr-drag-handle"));
-        updateDiscoverySortButtonUI();
+        const editor = panel.querySelector("#fr-candidate-editor");
+        editor.addEventListener("input", () => {
+            if (state.selectedCandidateIdentity) {
+                updateCandidateEdit(state.selectedCandidateIdentity, editor.value);
+            }
+            updateRegexPreview();
+        });
+
+        const templateSelect = panel.querySelector("#fr-template");
+        templateSelect.addEventListener("change", () => {
+            state.settings.template = templateSelect.value;
+            saveSettings();
+            updateRegexPreview();
+        });
 
         panel.querySelector("#fr-discovery-sort").addEventListener("click", () => {
-            state.settings.discoverySortActive = !state.settings.discoverySortActive;
+            state.settings.discoverySortActive = state.settings.discoverySortActive === false;
             saveSettings();
-            updateDiscoverySortButtonUI();
             renderRows();
         });
 
-        const templatesWrap = panel.querySelector("#fr-templates");
-        const filterInput = panel.querySelector("#fr-filter-word");
-        const filterList = panel.querySelector("#fr-filter-list");
-
-        const renderManualFilterList = () => {
-            filterList.replaceChildren();
-            const words = Array.isArray(state.settings.filterWords) ? state.settings.filterWords : [];
-            for (const word of words) {
-                const chip = document.createElement("span");
-                chip.className = "fr-filter-chip";
-                const label = document.createElement("span");
-                label.textContent = word;
-                const remove = document.createElement("button");
-                remove.type = "button";
-                remove.textContent = "×";
-                remove.title = `Remove ${word} from the filter`;
-                remove.setAttribute("aria-label", `Remove ${word}`);
-                remove.addEventListener("click", () => {
-                    state.settings.filterWords = state.settings.filterWords.filter((item) => item !== word);
-                    saveSettings();
-                    renderManualFilterList();
-                    state.currentCandidates = processCandidates(
-                        state.accumulatedOccurrences,
-                        state.accumulatedLowercaseEvidence
-                    );
-                    renderRows();
-                });
-                chip.append(label, remove);
-                filterList.appendChild(chip);
-            }
-        };
-
-        const addManualFilterWord = () => {
-            const value = String(filterInput.value || "").trim();
-            const normalized = normalizeManualFilterEntry(value);
+        const manualFilterInput = panel.querySelector("#fr-manual-filter-input");
+        const addManualExclusion = () => {
+            const value = String(manualFilterInput.value || "").trim();
+            const normalized = normalizeManualExclusion(value);
             if (!normalized) return;
-            const existing = new Set(state.settings.filterWords.map(normalizeManualFilterEntry));
+            const existing = new Set((state.settings.manualExclusions || []).map(normalizeManualExclusion));
             if (!existing.has(normalized)) {
-                state.settings.filterWords.push(value);
+                state.settings.manualExclusions.push(value);
                 saveSettings();
-                renderManualFilterList();
                 state.currentCandidates = processCandidates(
                     state.accumulatedOccurrences,
                     state.accumulatedLowercaseEvidence
                 );
+                renderManualExclusionList();
                 renderRows();
             }
-            filterInput.value = "";
-            filterInput.focus();
+            manualFilterInput.value = "";
+            manualFilterInput.focus();
         };
-
-        panel.querySelector("#fr-filter-add").addEventListener("click", addManualFilterWord);
-        filterInput.addEventListener("keydown", (event) => {
+        panel.querySelector("#fr-manual-filter-add").addEventListener("click", addManualExclusion);
+        manualFilterInput.addEventListener("keydown", (event) => {
             if (event.key === "Enter") {
                 event.preventDefault();
-                addManualFilterWord();
+                addManualExclusion();
             }
         });
-        renderManualFilterList();
+        renderManualExclusionList();
 
-        for (const tpl of TEMPLATES) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.textContent = tpl;
-            btn.dataset.template = tpl;
-            if ((state.settings.activeTemplate || "Other") === tpl) btn.classList.add("active");
-            btn.addEventListener("click", () => {
-                state.settings.activeTemplate = tpl;
-                saveSettings();
-                templatesWrap.querySelectorAll("button").forEach((b) => {
-                    b.classList.toggle("active", b.dataset.template === tpl);
-                });
-                updateRegexPreview();
-            });
-            templatesWrap.appendChild(btn);
-        }
-
-        panel.querySelector("#fr-candidate-editor").addEventListener("input", updateRegexPreview);
         panel.querySelector("#fr-regex-preview-copy").addEventListener("click", async () => {
             const preview = document.getElementById("fr-regex-preview");
-            if (!preview || !preview.value) return;
+            const text = preview?.value || "";
+            if (!text) return;
             try {
                 if (navigator.clipboard?.writeText) {
-                    await navigator.clipboard.writeText(preview.value);
+                    await navigator.clipboard.writeText(text);
                     return;
                 }
             } catch {}
             const area = document.createElement("textarea");
-            area.value = preview.value;
+            area.value = text;
             area.style.position = "fixed";
             area.style.opacity = "0";
             document.body.appendChild(area);
             try {
                 area.select();
                 document.execCommand("copy");
-            } catch (error) {
-                console.warn("[WNC] Regex copy failed:", error);
             } finally {
                 area.remove();
             }
         });
 
-        panel.querySelector("#fr-scan").addEventListener("click", () => runScan(document.body));
-        panel.querySelector("#fr-import-json").addEventListener("click", () => {
-            const picker = ensureFoxReplaceFilePicker();
-            picker.click();
+        const minimizeButton = panel.querySelector("#fr-minimize");
+        minimizeButton.textContent = state.settings.minimized ? "▢" : "−";
+        minimizeButton.title = state.settings.minimized ? "Restore panel" : "Minimize panel";
+        minimizeButton.addEventListener("click", () => {
+            const minimized = panel.classList.toggle("fr-minimized");
+            state.settings.minimized = minimized;
+            minimizeButton.textContent = minimized ? "▢" : "−";
+            minimizeButton.title = minimized ? "Restore panel" : "Minimize panel";
+            saveSettings();
         });
+
+        panel.querySelector("#fr-scan").addEventListener("click", runScan);
+        panel.querySelector("#fr-import-json").addEventListener("click", importFoxReplaceJSON);
+
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
             state.accumulatedLowercaseEvidence.clear();
@@ -1956,49 +2418,95 @@
             state.expandedCandidateIdentities.clear();
             renderRows();
         });
-        panel.querySelector("#fr-minimize").addEventListener("click", () => {
-            state.settings.minimized = !state.settings.minimized;
-            panel.classList.toggle("minimized", state.settings.minimized);
-            saveSettings();
-        });
+
         panel.querySelector("#fr-close").addEventListener("click", () => {
-            if (state.dragController && typeof state.dragController.destroy === "function") {
-                state.dragController.destroy();
-                state.dragController = null;
-            }
+            saveSettings();
+            dragController.abort();
+            if (state.dragController === dragController) state.dragController = null;
             panel.remove();
         });
 
-        renderRows();
-        return panel;
+        const header = panel.querySelector(".fr-head");
+        if (state.dragController) state.dragController.abort();
+        const dragController = new AbortController();
+        state.dragController = dragController;
+        let dragging = false;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        header.addEventListener("mousedown", (event) => {
+            if (event.target.closest("button, input, select, label")) return;
+            dragging = true;
+            const rect = panel.getBoundingClientRect();
+            offsetX = event.clientX - rect.left;
+            offsetY = event.clientY - rect.top;
+            document.body.style.userSelect = "none";
+        });
+
+        document.addEventListener(
+            "mousemove",
+            (event) => {
+                if (!dragging) return;
+                const maxX = Math.max(0, window.innerWidth - panel.offsetWidth);
+                const maxY = Math.max(0, window.innerHeight - panel.offsetHeight);
+                const left = Math.min(maxX, Math.max(0, event.clientX - offsetX));
+                const top = Math.min(maxY, Math.max(0, event.clientY - offsetY));
+                panel.style.left = `${left}px`;
+                panel.style.top = `${top}px`;
+                state.settings.x = left;
+                state.settings.y = top;
+            },
+            { signal: dragController.signal }
+        );
+
+        document.addEventListener(
+            "mouseup",
+            () => {
+                if (!dragging) return;
+                dragging = false;
+                document.body.style.userSelect = "";
+                saveSettings();
+            },
+            { signal: dragController.signal }
+        );
+
+        let resizingPanel = false;
+        panel.addEventListener(
+            "pointerdown",
+            (event) => {
+                const rect = panel.getBoundingClientRect();
+                resizingPanel = event.clientX >= rect.right - 22 && event.clientY >= rect.bottom - 22;
+            },
+            { signal: dragController.signal }
+        );
+        document.addEventListener(
+            "pointerup",
+            () => {
+                if (!resizingPanel) return;
+                resizingPanel = false;
+                state.settings.panelSize = { width: panel.offsetWidth, height: panel.offsetHeight };
+                saveSettings();
+            },
+            { signal: dragController.signal }
+        );
+
+        updateRegexPreview();
+        runScan();
     }
 
-    function init() {
-        if (typeof GM_registerMenuCommand === "function") {
-            GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", () => {
-                const existing = document.getElementById(PANEL_ID);
-                if (existing) {
-                    if (state.dragController && typeof state.dragController.destroy === "function") {
-                        state.dragController.destroy();
-                        state.dragController = null;
-                    }
-                    existing.remove();
-                } else ensurePanel();
-            });
-            GM_registerMenuCommand("Scan Page Now", () => {
-                ensurePanel();
-                runScan(document.body);
-            });
-            GM_registerMenuCommand("Import FoxReplace JSON", () => {
-                ensurePanel();
-                ensureFoxReplaceFilePicker().click();
-            });
-        }
+    if (typeof GM_registerMenuCommand === "function") {
+        GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", () => {
+            const existing = document.getElementById(PANEL_ID);
+            if (existing) {
+                saveSettings();
+                if (state.dragController) state.dragController.abort();
+                state.dragController = null;
+                existing.remove();
+            } else {
+                createPanel();
+            }
+        });
     }
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", init, { once: true });
-    } else {
-        init();
-    }
+    // Keep the panel closed on page load; the menu command opens it on demand.
 })();
