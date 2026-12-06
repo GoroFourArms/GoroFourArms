@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.1
+// @version      1.1.2
 // @description  Proper-noun discovery, contextual grouping, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -1303,7 +1303,21 @@
         const input = String(rule.input || "");
         const sensitive = rule.caseSensitive === true;
         const flags = sensitive ? "gu" : "giu";
-        if (rule.inputType === "regexp") return new RegExp(input, flags);
+        if (rule.inputType === "regexp") {
+            try {
+                return new RegExp(input, flags);
+            } catch (error) {
+                // FoxReplace regexes may use legacy identity escapes (for example \- or \_).
+                // Retry without Unicode mode for those patterns; this preserves their legacy meaning.
+                if (
+                    flags.includes("u") &&
+                    /invalid (?:identity )?escape|invalid escape/i.test(String(error?.message || error))
+                ) {
+                    return new RegExp(input, flags.replace("u", ""));
+                }
+                throw error;
+            }
+        }
         const escaped = input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
     }
@@ -1716,7 +1730,11 @@
                 const row = document.createElement("tr");
                 row.className = rowClass;
                 if (matchIndex === 0) {
-                    addCell(row, candidate.phraseCount, `Candidate occurrence count: ${candidate.phraseCount}`);
+                    addCell(
+                        row,
+                        `${candidate.phraseCount} / ${candidate.familyTotalCount ?? candidate.phraseCount}`,
+                        `Candidate count: ${candidate.phraseCount}; group total: ${candidate.familyTotalCount ?? candidate.phraseCount}`
+                    );
                     const nameCell = document.createElement("td");
                     const nameButton = document.createElement("button");
                     nameButton.type = "button";
@@ -1894,17 +1912,20 @@
                 ? "Discovery Sort ON: group by normalized right token or 2+ shared tokens; groups ordered by total count. Click for frequency-only sort."
                 : "Discovery Sort OFF: frequency-only sort. Click to group related names.";
         }
-        // Render in sequence into the same scroll container: the first table
-        // is populated before the second table, with no deferred callback that
-        // can be superseded by a later scan/render version.
-        if (version !== state.renderVersion) return;
-        renderCandidateTableBody(
-            secondaryBody,
-            candidates,
-            "secondary",
-            true,
-            "No chain, output, or duplicate matches found."
-        );
+        // Defer the second table until after the browser has committed the first table's DOM.
+        const renderSecondary = () => {
+            if (version !== state.renderVersion) return;
+            renderCandidateTableBody(
+                secondaryBody,
+                candidates,
+                "secondary",
+                true,
+                "No chain, output, or duplicate matches found."
+            );
+        };
+        if (typeof requestAnimationFrame === "function")
+            requestAnimationFrame(() => requestAnimationFrame(renderSecondary));
+        else setTimeout(renderSecondary, 0);
     }
 
     function renderManualExclusionList() {
@@ -2191,7 +2212,7 @@
                 gap: 3px;
             }
             #${PANEL_ID} .fr-tablewrap {
-                flex: 1 1 auto;
+                flex: 1 1 50%;
                 min-width: 0;
                 min-height: 0;
                 width: 100%;
@@ -2305,12 +2326,14 @@
             <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
         </div>
         <div class="fr-tables" id="fr-tables">
-            <div class="fr-tablewrap" id="fr-results-wrap">
-                <div class="fr-table-heading">1. Candidate &amp; Direct FoxReplace Matches</div>
+            <div class="fr-tablewrap" id="fr-primary-wrap">
+                <div class="fr-table-heading">1. Direct FoxReplace Matches</div>
                 <table id="fr-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
                     <tbody id="fr-rows"></tbody>
                 </table>
+            </div>
+            <div class="fr-tablewrap" id="fr-secondary-wrap">
                 <div class="fr-table-heading">2. Chain, Output &amp; Duplicate Matches / Warnings</div>
                 <table id="fr-secondary-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
