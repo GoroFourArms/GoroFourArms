@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.2
+// @version      1.1.3
 // @description  Proper-noun discovery, contextual grouping, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -85,7 +85,7 @@
         ".advertisement",
         ".ads"
     ].join(",");
-    const STRUCTURAL_CONNECTORS = new Set(["of", "the"]);
+    const STRUCTURAL_CONNECTORS = new Set(["of", "the", "&"]);
     const ABBREVIATIONS = new Set([
         "Mr",
         "Mrs",
@@ -108,6 +108,9 @@
     const state = {
         settings: loadSettings(),
         currentCandidates: [],
+        hiddenPhrases: [],
+        manualFilterMatchCounts: new Map(),
+        activeTab: "C",
         accumulatedOccurrences: [],
         accumulatedLowercaseEvidence: new Map(),
         lowercaseEvidenceScanKeys: new Set(),
@@ -732,7 +735,7 @@
     // ---------------------------------------------------------------------
     function isSentenceStartPosition(text, startPos) {
         let i = startPos - 1;
-        while (i >= 0 && /[ \t"'“”‘’(\[{<—–-]/.test(text[i])) {
+        while (i >= 0 && /[—–\- \t\r\n"'“”‘’(\[{<:]/.test(text[i])) {
             if (text[i] === "\n" || text[i] === "\r") {
                 return true;
             }
@@ -740,7 +743,7 @@
         }
         if (i < 0) return true;
         const ch = text[i];
-        if (ch === "\n" || ch === "\r") {
+        if (ch === ":" || ch === "\n" || ch === "\r") {
             return true;
         }
         if (ch === "!" || ch === "?" || ch === "…") {
@@ -782,7 +785,8 @@
         const snapshot = String(text || "");
         const wordPattern = /(?<![\p{L}\p{M}\p{N}_])[\p{Ll}][\p{L}\p{M}\p{N}'’-]*(?![\p{L}\p{M}\p{N}_])/gu;
         const words = [...snapshot.matchAll(wordPattern)];
-        const addEvidence = (value) => {
+        const addEvidence = (value, position) => {
+            if (isSentenceStartPosition(snapshot, position)) return;
             const cleaned = String(value || "")
                 .trim()
                 .replace(/[’‘]/g, "'")
@@ -796,7 +800,7 @@
         // Count lowercase words and every contiguous two-/three-word phrase.
         // This avoids missing a phrase merely because it follows another lowercase word.
         for (let index = 0; index < words.length; index++) {
-            addEvidence(words[index][0]);
+            addEvidence(words[index][0], words[index].index);
             let phrase = words[index][0];
             for (let length = 2; length <= 3 && index + length <= words.length; length++) {
                 const previous = words[index + length - 2];
@@ -804,7 +808,7 @@
                 const gap = snapshot.slice(previous.index + previous[0].length, next.index);
                 if (!/^\s+$/.test(gap)) break;
                 phrase += ` ${next[0]}`;
-                addEvidence(phrase);
+                addEvidence(phrase, words[index].index);
             }
         }
         return evidenceSet;
@@ -820,7 +824,7 @@
             .map((abbr) => abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
             .join("|");
         const tokenPattern = String.raw`(?:(?:${abbreviationPattern})\.(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|(?:${abbreviationPattern})(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|[A-Z](?:\.[A-Z]){1,}\.|[A-Z]\.|[A-Z]{2,}|[A-ZÀ-ÖØ-ÞĀ-Ž][A-Za-zà-öø-ÿā-ž0-9'’-]*)`;
-        const regex = new RegExp(`(${tokenPattern}(?: (?:(?:of(?: the)?) )*${tokenPattern})*)`, "g");
+        const regex = new RegExp(`(${tokenPattern}(?: (?:(?:of|the|&) )*${tokenPattern})*)`, "g");
         let match;
         while ((match = regex.exec(snapshot)) !== null) {
             const phrase = match[1].trim();
@@ -915,11 +919,7 @@
         const tokenized = tokenizePhrase(phrase);
         if (!tokenized.length) return [];
         const normalized = normalizeTokens(tokenized, knownTokens);
-        const remaining = normalized.filter(
-            (record) =>
-                !isContraction(record.original) &&
-                !STRUCTURAL_CONNECTORS.has(String(record.original || "").toLowerCase())
-        );
+        const remaining = normalized.filter((record) => !isContraction(record.original));
         return remaining.map((record) => record.normalized);
     }
 
@@ -963,7 +963,7 @@
     }
 
     // ---------------------------------------------------------------------
-    // 2. Sentence-start exclusion & Early rarity filtering
+    // 2. Sentence-start, manual-filter, and lowercase evidence processing
     // ---------------------------------------------------------------------
     function getLowercaseEvidenceCount(lowercaseEvidence, value) {
         const key = String(value || "").toLowerCase();
@@ -975,44 +975,33 @@
     function hasPositionalCapitalizationEvidence(candidate, lowercaseEvidence) {
         const tokens = candidate.normalizedTokens || [];
         if (tokens.length === 1 && /^[A-Z]{2,}$/.test(String(tokens[0] || ""))) return false;
-        const candidateCount = Math.max(1, (candidate.sourceOccurrences || []).length);
-        const evidenceThreshold = candidateCount >= 2 ? candidateCount : 1;
-        const phraseKey = String(candidate.phrase || "").toLowerCase();
-        if (getLowercaseEvidenceCount(lowercaseEvidence, phraseKey) >= evidenceThreshold) return true;
-
-        if (tokens.length === 1) {
-            const token = String(tokens[0] || "");
-            return token.length <= 1 || getLowercaseEvidenceCount(lowercaseEvidence, token) >= evidenceThreshold;
-        }
-
-        const contentTokens = tokens.filter((token) => !STRUCTURAL_CONNECTORS.has(String(token || "").toLowerCase()));
-        return (
-            contentTokens.length > 0 &&
-            contentTokens.every((token) => getLowercaseEvidenceCount(lowercaseEvidence, token) >= evidenceThreshold)
+        const count = Math.max(1, candidate.nonSentenceStartCount || 1);
+        return tokens.some(
+            (token) =>
+                !STRUCTURAL_CONNECTORS.has(String(token || "").toLowerCase()) &&
+                getLowercaseEvidenceCount(lowercaseEvidence, token) > count
         );
     }
 
     function applyEarlyRarityFilter(candidates) {
         if (!Array.isArray(candidates) || !candidates.length) return [];
         const maxCount = candidates.reduce((max, candidate) => Math.max(max, Number(candidate.phraseCount || 0)), 0);
-        const frequentCandidates = candidates.filter((candidate) => {
-            const count = Number(candidate.phraseCount || 0);
-            return count >= 2 && count >= maxCount * 0.05;
-        });
+        const frequent = candidates.filter(
+            (candidate) => candidate.phraseCount >= 2 && candidate.phraseCount >= maxCount * 0.05
+        );
         const tokenSets = new Map(
             candidates.map((candidate) => [candidate.identityKey, new Set(normalizeDiscoveryTokens(candidate))])
         );
         return candidates.filter((candidate) => {
             const count = Number(candidate.phraseCount || 0);
-            const isRare = count < 2 || count < maxCount * 0.05;
-            if (!isRare) return true;
-            const ownTokens = tokenSets.get(candidate.identityKey) || new Set();
-            return frequentCandidates.some((frequent) => {
-                if (frequent.identityKey === candidate.identityKey) return false;
-                const frequentTokens = tokenSets.get(frequent.identityKey) || new Set();
-                for (const token of ownTokens) if (frequentTokens.has(token)) return true;
-                return false;
-            });
+            if (candidate.manualPromotionCount > 0 || candidate.leadingWordReducedCount > 0) return true;
+            if (count >= 2 && count >= maxCount * 0.05) return true;
+            const own = tokenSets.get(candidate.identityKey) || new Set();
+            return frequent.some(
+                (other) =>
+                    other.identityKey !== candidate.identityKey &&
+                    [...own].some((token) => tokenSets.get(other.identityKey)?.has(token))
+            );
         });
     }
 
@@ -1024,77 +1013,196 @@
             .trim();
     }
 
-    function isManuallyExcludedCandidate(candidate) {
-        const candidateText = normalizeManualExclusion(candidate?.phrase);
-        if (!candidateText) return false;
-        const paddedCandidate = ` ${candidateText} `;
-        return (state.settings.manualExclusions || []).some((entry) => {
-            const normalizedEntry = normalizeManualExclusion(entry);
-            return normalizedEntry && paddedCandidate.includes(` ${normalizedEntry} `);
-        });
+    function getManualFilterMatches(phrase) {
+        const tokens = String(phrase || "")
+            .split(/\s+/)
+            .filter(Boolean);
+        const kept = [];
+        const matched = [];
+        for (const token of tokens) {
+            const normalized = normalizeManualExclusion(token);
+            const entry = (state.settings.manualExclusions || []).find(
+                (word) => normalizeManualExclusion(word) === normalized
+            );
+            if (entry) matched.push(entry);
+            else kept.push(token);
+        }
+        return { phrase: kept.join(" ").trim(), matched };
     }
 
     function processCandidates(occurrences, lowercaseEvidence = new Map()) {
-        const knownTokens = buildKnownTokens(occurrences);
         const phraseMap = new Map();
-        for (const occ of occurrences) {
-            const phrase = String(occ.phrase || "").trim();
-            if (!phrase) continue;
-            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(phrase)) continue;
+        const hiddenMap = new Map();
+        const manualCounts = new Map((state.settings.manualExclusions || []).map((word) => [word, 0]));
+        const prepared = [];
 
-            const tokens = meaningfulTokens(phrase, knownTokens);
-            if (!tokens.length) continue;
-            const displayPhrase = tokens.join(" ");
-            if (!/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(displayPhrase)) continue;
+        for (const occ of occurrences || []) {
+            const original = String(occ.phrase || "").trim();
+            if (!original || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(original)) continue;
+            const filtered = getManualFilterMatches(original);
+            for (const word of filtered.matched) manualCounts.set(word, (manualCounts.get(word) || 0) + 1);
+            let phrase = filtered.phrase;
+            const atStart = !!occ.atSentenceStart;
+            // A lowercase-dominant leading capital is likely sentence capitalization.
+            // Remove it from a multiword candidate rather than discarding the name that follows.
+            const phraseTokens = phrase.split(/\s+/).filter(Boolean);
+            while (phraseTokens.length > 1) {
+                const first = phraseTokens[0];
+                const lowerKey = first.toLowerCase();
+                if (lowerKey === "&") break;
+                const lowerCount = getLowercaseEvidenceCount(lowercaseEvidence, lowerKey);
+                const capitalizedNonStart = (occurrences || []).filter(
+                    (other) =>
+                        !other.atSentenceStart &&
+                        String(other.phrase || "")
+                            .split(/\s+/)
+                            .some((token) => token.toLowerCase() === lowerKey && token[0] === token[0].toUpperCase())
+                ).length;
+                if (lowerCount <= capitalizedNonStart) break;
+                phraseTokens.shift();
+            }
+            phrase = phraseTokens.join(" ");
+            if (!phrase || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(phrase)) {
+                const key = original;
+                const item = hiddenMap.get(key) || {
+                    phrase: original,
+                    count: 0,
+                    sentenceStartCount: 0,
+                    manualMatches: 0
+                };
+                item.count++;
+                if (atStart) item.sentenceStartCount++;
+                item.manualMatches += filtered.matched.length;
+                hiddenMap.set(key, item);
+                continue;
+            }
+            prepared.push({ occ, original, phrase, atStart, manuallyReduced: filtered.matched.length > 0 });
+        }
 
-            const identityKey = normalizeNameIdentity(displayPhrase);
-            if (!phraseMap.has(identityKey)) {
-                phraseMap.set(identityKey, {
-                    identity: identityKey,
-                    identityKey,
-                    phrase: displayPhrase,
+        // A phrase is automatically eligible only from a non-sentence-start occurrence.
+        // Manual filtering may promote the remaining phrase even at sentence start.
+        const eligibleKeys = new Set();
+        for (const item of prepared) {
+            if (!item.atStart || item.manuallyReduced) eligibleKeys.add(normalizeNameIdentity(item.phrase));
+        }
+
+        for (const item of prepared) {
+            const key = normalizeNameIdentity(item.phrase);
+            const tokens = item.phrase.split(/\s+/).filter(Boolean);
+            if (item.atStart && !item.manuallyReduced && !eligibleKeys.has(key)) {
+                const hidden = hiddenMap.get(item.original) || {
+                    phrase: item.original,
+                    count: 0,
+                    sentenceStartCount: 0,
+                    manualMatches: 0
+                };
+                hidden.count++;
+                hidden.sentenceStartCount++;
+                hiddenMap.set(item.original, hidden);
+                continue;
+            }
+            if (!phraseMap.has(key))
+                phraseMap.set(key, {
+                    identity: key,
+                    identityKey: key,
+                    phrase: item.phrase,
                     normalizedTokens: tokens,
-                    distinctTokens: new Set(tokens),
                     sourceOccurrences: [],
                     occurrences: 0,
-                    firstPos: occ.position ?? occ.startPos ?? 0
+                    nonSentenceStartCount: 0,
+                    sentenceStartCount: 0,
+                    manualPromotionCount: 0,
+                    leadingWordReducedCount: 0,
+                    firstPos: item.occ.position ?? item.occ.startPos ?? 0
                 });
-            }
-            const candidate = phraseMap.get(identityKey);
-            candidate.sourceOccurrences.push(occ);
-            candidate.occurrences++;
-            candidate.firstPos = Math.min(candidate.firstPos, occ.position ?? occ.startPos ?? 0);
-            if (
-                displayPhrase.includes("-") &&
-                (!candidate.phrase.includes("-") || displayPhrase.localeCompare(candidate.phrase) < 0)
-            ) {
-                candidate.phrase = displayPhrase;
-                candidate.normalizedTokens = tokens;
+            const candidate = phraseMap.get(key);
+            candidate.sourceOccurrences.push(item.occ);
+            if (item.atStart) candidate.sentenceStartCount++;
+            else candidate.nonSentenceStartCount++;
+            if (item.manuallyReduced) candidate.manualPromotionCount++;
+            if (item.phrase !== item.original && !item.manuallyReduced) candidate.leadingWordReducedCount++;
+            candidate.firstPos = Math.min(candidate.firstPos, item.occ.position ?? item.occ.startPos ?? 0);
+        }
+
+        // Sentence-start phrases can support an already-established shorter candidate,
+        // but cannot create it. Only a matching final name token is considered.
+        for (const item of prepared) {
+            if (item.phrase === item.original || item.manuallyReduced) continue;
+            const key = normalizeNameIdentity(item.phrase);
+            if (!item.atStart || eligibleKeys.has(key)) {
+                const reducedHidden = hiddenMap.get(item.original) || {
+                    phrase: item.original,
+                    count: 0,
+                    sentenceStartCount: 0,
+                    manualMatches: 0
+                };
+                reducedHidden.count++;
+                if (item.atStart) reducedHidden.sentenceStartCount++;
+                hiddenMap.set(item.original, reducedHidden);
             }
         }
 
-        const nonSentenceStartCandidates = [...phraseMap.values()].filter(
-            (cand) => !isSentenceStartOnlyCandidate(cand, lowercaseEvidence)
+        for (const item of prepared) {
+            if (!item.atStart || item.manuallyReduced) continue;
+            const tokens = item.phrase.split(/\s+/).filter(Boolean);
+            if (tokens.length < 2) continue;
+            const suffix = tokens.slice(1).join(" ");
+            const target = phraseMap.get(normalizeNameIdentity(suffix));
+            if (target) target.sentenceStartCount++;
+        }
+
+        state.hiddenPhrases = [...hiddenMap.values()].sort(
+            (a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase)
+        );
+        state.manualFilterMatchCounts = manualCounts;
+
+        const candidates = [...phraseMap.values()].filter(
+            (candidate) =>
+                candidate.nonSentenceStartCount > 0 ||
+                candidate.sourceOccurrences.some((occ) => {
+                    const item = prepared.find((entry) => entry.occ === occ);
+                    return item?.manuallyReduced;
+                })
         );
 
-        const manuallyFiltered = nonSentenceStartCandidates.filter(
-            (candidate) => !isManuallyExcludedCandidate(candidate)
+        // Lowercase evidence is negative eligibility evidence only; it never adds occurrences.
+        const filteredCandidates = candidates.filter((candidate) => {
+            if (candidate.manualPromotionCount > 0) return true;
+            const tokens = candidate.normalizedTokens;
+            for (const token of tokens) {
+                const lower = String(token).toLowerCase();
+                if (STRUCTURAL_CONNECTORS.has(lower)) continue;
+                if (getLowercaseEvidenceCount(lowercaseEvidence, lower) > candidate.nonSentenceStartCount) {
+                    const existing = hiddenMap.get(candidate.phrase) || {
+                        phrase: candidate.phrase,
+                        count: candidate.sourceOccurrences.length,
+                        sentenceStartCount: candidate.sentenceStartCount || 0,
+                        manualMatches: 0
+                    };
+                    hiddenMap.set(candidate.phrase, existing);
+                    return false;
+                }
+            }
+            return true;
+        });
+        state.hiddenPhrases = [...hiddenMap.values()].sort(
+            (a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase)
         );
-        const countedCandidates = calculateCandidateCounts(manuallyFiltered, lowercaseEvidence);
-        return applyEarlyRarityFilter(countedCandidates);
+        const counted = filteredCandidates.map((candidate) => {
+            const phraseCount = candidate.nonSentenceStartCount + candidate.sentenceStartCount;
+            return {
+                ...candidate,
+                occurrences: phraseCount,
+                phraseCount,
+                maxTokenCount: phraseCount,
+                sortedTokenCounts: [phraseCount],
+                tokenCountsStr: String(phraseCount)
+            };
+        });
+        return applyEarlyRarityFilter(counted);
     }
 
-    function calculateCandidateCounts(candidates, lowercaseEvidence = new Map()) {
-        for (const cand of candidates) {
-            const lowercaseCount = getLowercaseEvidenceCount(lowercaseEvidence, cand.phrase);
-            cand.lowercaseEvidenceCount = lowercaseCount;
-            const phraseCount = cand.sourceOccurrences.length + lowercaseCount;
-            cand.occurrences = phraseCount;
-            cand.phraseCount = phraseCount;
-            cand.maxTokenCount = phraseCount;
-            cand.sortedTokenCounts = [phraseCount];
-            cand.tokenCountsStr = String(phraseCount);
-        }
+    function calculateCandidateCounts(candidates) {
         return candidates;
     }
 
@@ -1400,7 +1508,9 @@
     // Output matching: 100% exact equality required exclusively for output matches.
     function matchFoxReplaceOutputExact(targetText, rule) {
         const phrase = normalizeComparableText(targetText);
-        const outputText = normalizeComparableText(rule?.output ?? "");
+        const rawOutput = String(rule?.output ?? "");
+        if (rawOutput.includes("$")) return 0;
+        const outputText = normalizeComparableText(rawOutput);
         if (!phrase || !outputText) return 0;
 
         const left = rule.caseSensitive === true ? phrase : phrase.toLowerCase();
@@ -1473,12 +1583,14 @@
             const addDuplicateOutputs = (sourceEntry, depth) => {
                 const sourceOutput = String(sourceEntry.rule.output ?? "");
 
-                if (!sourceOutput) return;
+                if (!sourceOutput || sourceOutput.includes("$")) return;
 
                 for (const duplicateEntry of rules) {
                     if (duplicateEntry.ruleId === sourceEntry.ruleId) continue;
 
-                    const duplicateOutput = normalizeComparableText(duplicateEntry.rule.output ?? "");
+                    const rawDuplicateOutput = String(duplicateEntry.rule.output ?? "");
+                    if (rawDuplicateOutput.includes("$")) continue;
+                    const duplicateOutput = normalizeComparableText(rawDuplicateOutput);
                     const normalizedSourceOutput = normalizeComparableText(sourceOutput);
                     const outputsMatch =
                         sourceEntry.rule.caseSensitive === true && duplicateEntry.rule.caseSensitive === true
@@ -1493,7 +1605,7 @@
 
             addDuplicateOutputs(direct.entry, 0);
 
-            if (initialOutput) {
+            if (initialOutput && !initialOutput.includes("$")) {
                 queue.push(initialOutput);
             }
 
@@ -1515,7 +1627,7 @@
 
                     const nextOutput = String(nextEntry.rule.output ?? "");
 
-                    if (!nextOutput) continue;
+                    if (!nextOutput || nextOutput.includes("$")) continue;
 
                     addDuplicateOutputs(nextEntry, visitedValues.size);
 
@@ -1585,16 +1697,49 @@
             getCount(b) - getCount(a) ||
             (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
             String(a.phrase || "").localeCompare(String(b.phrase || ""));
+        if (state.settings.discoverySortActive === false)
+            return [...candidates]
+                .sort(compareMembers)
+                .map((member, index) => ({
+                    ...member,
+                    familyId: `flat-${index}`,
+                    familyTotalCount: getCount(member),
+                    familyMaxCount: getCount(member)
+                }));
 
-        if (state.settings.discoverySortActive === false) {
-            return [...candidates].sort(compareMembers).map((member, index) => ({
-                ...member,
-                familyId: `flat-${index}`,
-                familyTotalCount: getCount(member),
-                familyMaxCount: getCount(member)
-            }));
-        }
-
+        const titles = new Set([
+            "director",
+            "managing",
+            "executive",
+            "president",
+            "manager",
+            "doctor",
+            "dr",
+            "mr",
+            "mrs",
+            "ms",
+            "miss",
+            "madam",
+            "lady",
+            "sir",
+            "professor",
+            "prof",
+            "captain",
+            "chief",
+            "chairman",
+            "chairwoman",
+            "ceo",
+            "owner",
+            "actress",
+            "actor",
+            "author",
+            "master",
+            "young",
+            "elder",
+            "senior"
+        ]);
+        const coreTokens = (candidate) =>
+            candidate.discoveryTokens.filter((token) => !titles.has(token) && !STRUCTURAL_CONNECTORS.has(token));
         const parents = candidates.map((_, index) => index);
         const find = (index) => {
             let root = index;
@@ -1606,48 +1751,109 @@
             }
             return root;
         };
-        const unite = (left, right) => {
-            const rootLeft = find(left);
-            const rootRight = find(right);
-            if (rootLeft !== rootRight) parents[rootRight] = rootLeft;
+        const unite = (a, b) => {
+            const ra = find(a),
+                rb = find(b);
+            if (ra !== rb) parents[rb] = ra;
         };
+        const hasTitle = (candidate) => candidate.discoveryTokens.some((token) => titles.has(token));
+        const titlePrefix = (candidate) =>
+            candidate.discoveryTokens.length > 1 && titles.has(candidate.discoveryTokens[0])
+                ? candidate.discoveryTokens[0]
+                : "";
 
-        // Phrase bridges: shared normalized tokens connect related name/title phrases.
-        // This deliberately groups related Baek candidates without asserting identity.
+        // Strong anchors: same rightmost non-title name token. Titles are stripped
+        // before comparing complete name cores, so competing titles alone never merge people.
         for (let left = 0; left < candidates.length; left++) {
-            const leftTokens = [...new Set(candidates[left].discoveryTokens)];
-            if (!leftTokens.length) continue;
+            const a = coreTokens(candidates[left]);
+            if (!a.length) continue;
             for (let right = left + 1; right < candidates.length; right++) {
-                const rightTokens = [...new Set(candidates[right].discoveryTokens)];
-                if (!rightTokens.length) continue;
-                const rightSet = new Set(rightTokens);
-                const shared = leftTokens.filter((token) => rightSet.has(token));
-                const hasSingleTokenFragment = leftTokens.length === 1 || rightTokens.length === 1;
-                if (hasSingleTokenFragment) continue;
-                const sameRightToken = leftTokens[leftTokens.length - 1] === rightTokens[rightTokens.length - 1];
-                const sharedTokenBridge = shared.some(
-                    (token) => leftTokens.indexOf(token) !== rightTokens.indexOf(token)
+                const b = coreTokens(candidates[right]);
+                if (!b.length) continue;
+                const sameRight =
+                    a[a.length - 1] === b[b.length - 1] &&
+                    (!hasTitle(candidates[left]) || !hasTitle(candidates[right]));
+                const shared = a.filter((token) => b.includes(token));
+                const sameCore =
+                    a.length === b.length &&
+                    a.every((token, index) => token === b[index]) &&
+                    (a.length >= 2 ||
+                        !hasTitle(candidates[left]) ||
+                        !hasTitle(candidates[right]) ||
+                        titlePrefix(candidates[left]) === titlePrefix(candidates[right]));
+                const originalA = candidates[left].discoveryTokens;
+                const originalB = candidates[right].discoveryTokens;
+                const bridge = shared.some(
+                    (token) =>
+                        (a[a.length - 1] === token &&
+                            ((originalB.indexOf(token) >= 1 && b.length > 1) || !hasTitle(candidates[right]))) ||
+                        (b[b.length - 1] === token &&
+                            ((originalA.indexOf(token) >= 1 && a.length > 1) || !hasTitle(candidates[left])))
                 );
-                if (sameRightToken || shared.length >= 2 || sharedTokenBridge) unite(left, right);
+                const sharedTwo = shared.length >= 2;
+                // Exact same name core permits alternate titles; a right-anchor or
+                // bridge connects related fragments but does not equate the titles.
+                if (sameCore || (sameRight && a.length > 1 && b.length > 1) || sharedTwo || bridge) unite(left, right);
             }
         }
 
-        // Single-token fragments (e.g. "Director" or "Ryeong") attach only when
-        // their token resolves to one phrase component. If multiple components
-        // compete for the fragment, leave it separate rather than guessing.
-        const componentTokens = new Map();
-        candidates.forEach((candidate, index) => {
-            const root = find(index);
-            if (!componentTokens.has(root)) componentTokens.set(root, new Set());
-            for (const token of candidate.discoveryTokens) componentTokens.get(root).add(token);
-        });
+        // Hidden sentence-start phrases may act as bridges between already-discovered
+        // candidates. They never become candidates themselves through this path.
+        for (const hidden of state.hiddenPhrases || []) {
+            const bridgeTokens = normalizeDiscoveryTokens({ phrase: hidden.phrase }).filter(
+                (token) => !titles.has(token) && !STRUCTURAL_CONNECTORS.has(token)
+            );
+            if (bridgeTokens.length < 2) continue;
+            for (let left = 0; left < candidates.length; left++) {
+                const leftCore = coreTokens(candidates[left]);
+                if (!leftCore.some((token) => bridgeTokens.includes(token))) continue;
+                for (let right = left + 1; right < candidates.length; right++) {
+                    const rightCore = coreTokens(candidates[right]);
+                    if (!rightCore.some((token) => bridgeTokens.includes(token))) continue;
+                    const sharedByBridge = bridgeTokens.filter(
+                        (token) => leftCore.includes(token) && rightCore.includes(token)
+                    );
+                    const positionalBridge = bridgeTokens.some(
+                        (token, index) => index >= 1 && leftCore.includes(token) && rightCore.includes(token)
+                    );
+                    if (sharedByBridge.length >= 1 && positionalBridge) unite(left, right);
+                }
+            }
+        }
+
+        // Single-token fragments attach only when uniquely resolved. A title fragment
+        // such as Director is ambiguous if multiple distinct Director+name candidates exist.
         for (let index = 0; index < candidates.length; index++) {
-            const tokens = [...new Set(candidates[index].discoveryTokens)];
+            const tokens = coreTokens(candidates[index]);
             if (tokens.length !== 1) continue;
             const token = tokens[0];
-            const roots = [...componentTokens.entries()]
-                .filter(([root, set]) => root !== find(index) && set.has(token))
-                .map(([root]) => root);
+            const matching = [];
+            for (let other = 0; other < candidates.length; other++) {
+                if (other === index) continue;
+                const otherCore = coreTokens(candidates[other]);
+                const otherSupportsWeakAnchor =
+                    otherCore.includes(token) &&
+                    (!hasTitle(candidates[other]) ||
+                        (otherCore.length > 1 && candidates[other].discoveryTokens.indexOf(token) >= 1));
+                if (otherSupportsWeakAnchor || titlePrefix(candidates[other]) === token) matching.push(other);
+            }
+            const roots = [...new Set(matching.map(find))];
+            if (roots.length === 1) unite(index, roots[0]);
+        }
+
+        // Title-only fragments are not name anchors. Attach only when exactly one
+        // candidate family contains that title; competing names keep it unassigned.
+        for (let index = 0; index < candidates.length; index++) {
+            if (coreTokens(candidates[index]).length) continue;
+            const titleTokens = candidates[index].discoveryTokens;
+            if (!titleTokens.length) continue;
+            const matches = [];
+            for (let other = 0; other < candidates.length; other++) {
+                if (other === index || !titleTokens.some((token) => candidates[other].discoveryTokens.includes(token)))
+                    continue;
+                if (coreTokens(candidates[other]).length) matches.push(other);
+            }
+            const roots = [...new Set(matches.map(find))];
             if (roots.length === 1) unite(index, roots[0]);
         }
 
@@ -1658,15 +1864,13 @@
             groupsByRoot.get(root).push(candidate);
         });
         const groups = [...groupsByRoot.entries()].map(([root, members]) => {
-            const sortedMembers = [...members].sort(compareMembers);
-            const totalCount = sortedMembers.reduce((sum, member) => sum + getCount(member), 0);
-            const maxCount = sortedMembers.reduce((max, member) => Math.max(max, getCount(member)), 0);
+            const sorted = [...members].sort(compareMembers);
             return {
                 root,
-                totalCount,
-                maxCount,
-                firstPos: Math.min(...sortedMembers.map((member) => member.firstPos ?? 0)),
-                members: sortedMembers
+                totalCount: sorted.reduce((sum, item) => sum + getCount(item), 0),
+                maxCount: Math.max(...sorted.map(getCount)),
+                firstPos: Math.min(...sorted.map((item) => item.firstPos ?? 0)),
+                members: sorted
             };
         });
         groups.sort(
@@ -1894,7 +2098,7 @@
         if (status) {
             const d = state.scanDiagnostics;
             status.textContent = `${d.candidates} candidates · ${directCount} direct · ${secondaryCount} secondary`;
-            status.title = `Visible text runs: ${d.textRuns}; characters: ${d.textCharacters}; new capitalized occurrences this scan: ${d.newOccurrences}; accumulated occurrences: ${d.totalOccurrences}; lowercase evidence is counted as support. ${d.lastError || ""}`;
+            status.title = `Visible text runs: ${d.textRuns}; characters: ${d.textCharacters}; new capitalized occurrences this scan: ${d.newOccurrences}; accumulated occurrences: ${d.totalOccurrences}; lowercase evidence is used only to reject likely ordinary words; it never adds counts. ${d.lastError || ""}`;
         }
         renderCandidateTableBody(
             primaryBody,
@@ -1903,6 +2107,7 @@
             false,
             "No direct FoxReplace matches found. Check the scan status and FoxReplace JSON import."
         );
+        renderHiddenTables();
         const sortButton = document.getElementById("fr-discovery-sort");
         if (sortButton) {
             const active = state.settings.discoverySortActive !== false;
@@ -1928,34 +2133,63 @@
         else setTimeout(renderSecondary, 0);
     }
 
-    function renderManualExclusionList() {
-        const list = document.getElementById("fr-manual-filter-list");
-        if (!list) return;
-        list.replaceChildren();
-        const entries = state.settings.manualExclusions || [];
-        list.hidden = entries.length === 0;
-        for (const entry of entries) {
-            const chip = document.createElement("span");
-            chip.className = "fr-filter-chip";
-            const label = document.createElement("span");
-            label.textContent = entry;
-            const remove = document.createElement("button");
-            remove.type = "button";
-            remove.textContent = "×";
-            remove.title = `Remove manual exclusion: ${entry}`;
-            remove.addEventListener("click", () => {
-                state.settings.manualExclusions = state.settings.manualExclusions.filter((item) => item !== entry);
-                saveSettings();
-                state.currentCandidates = processCandidates(
-                    state.accumulatedOccurrences,
-                    state.accumulatedLowercaseEvidence
-                );
-                renderManualExclusionList();
-                renderRows();
-            });
-            chip.append(label, remove);
-            list.appendChild(chip);
+    function renderHiddenTables() {
+        const hiddenBody = document.getElementById("fr-hidden-rows");
+        const manualBody = document.getElementById("fr-manual-filter-rows");
+        if (hiddenBody) {
+            hiddenBody.replaceChildren();
+            for (const item of state.hiddenPhrases || []) {
+                const row = document.createElement("tr");
+                const phrase = document.createElement("td");
+                phrase.textContent = item.phrase;
+                const count = document.createElement("td");
+                count.textContent = String(item.count);
+                count.title = `${item.sentenceStartCount} sentence-start occurrence(s)`;
+                row.append(phrase, count);
+                hiddenBody.appendChild(row);
+            }
+            if (!hiddenBody.children.length) {
+                const row = document.createElement("tr");
+                row.innerHTML = '<td colspan="2">No hidden phrases</td>';
+                hiddenBody.appendChild(row);
+            }
         }
+        if (manualBody) {
+            manualBody.replaceChildren();
+            const entries = state.settings.manualExclusions || [];
+            const sorted = entries
+                .map((word) => ({ word, count: state.manualFilterMatchCounts?.get(word) || 0 }))
+                .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
+            for (const item of sorted) {
+                const row = document.createElement("tr");
+                const word = document.createElement("td");
+                word.textContent = item.word;
+                const count = document.createElement("td");
+                count.textContent = String(item.count);
+                const action = document.createElement("td");
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.textContent = "×";
+                remove.title = `Remove manual filter ${item.word}`;
+                remove.addEventListener("click", () => {
+                    state.settings.manualExclusions = state.settings.manualExclusions.filter((v) => v !== item.word);
+                    saveSettings();
+                    renderAccumulatedScan();
+                });
+                action.appendChild(remove);
+                row.append(word, count, action);
+                manualBody.appendChild(row);
+            }
+            if (!manualBody.children.length) {
+                const row = document.createElement("tr");
+                row.innerHTML = '<td colspan="3">No manual filter words</td>';
+                manualBody.appendChild(row);
+            }
+        }
+    }
+
+    function renderManualExclusionList() {
+        renderHiddenTables();
     }
 
     function renderAccumulatedScan() {
@@ -2196,12 +2430,25 @@
             #${PANEL_ID}.fr-minimized #fr-template,
             #${PANEL_ID}.fr-minimized #fr-scan,
             #${PANEL_ID}.fr-minimized #fr-empty,
-            #${PANEL_ID}.fr-minimized #fr-manual-filter-add,
             #${PANEL_ID}.fr-minimized #fr-scan-status,
             #${PANEL_ID}.fr-minimized #fr-tables,
-            #${PANEL_ID}.fr-minimized #fr-manual-filter-list {
+            #${PANEL_ID}.fr-minimized #fr-manual-filter-list,
+            #${PANEL_ID}.fr-minimized .fr-tabs {
                 display: none;
             }
+
+            #${PANEL_ID} .fr-tabs { display:flex; gap:2px; flex:0 0 auto; }
+            #${PANEL_ID} .fr-tabs .fr-tab { min-width:22px; padding:3px 6px; font-weight:bold; }
+            #${PANEL_ID} .fr-tabs .fr-tab.active { background:#35445a; border-color:#8ab4f8; color:#fff; }
+            #${PANEL_ID} .fr-tab-panel { display:flex; flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; }
+            #${PANEL_ID} .fr-tab-panel[hidden] { display:none !important; }
+            #${PANEL_ID} .fr-tab-panel > .fr-tablewrap { flex:1 1 auto; }
+            #${PANEL_ID} .fr-hidden-panel { gap:4px; }
+            #${PANEL_ID} .fr-hidden-column { display:flex; flex:1 1 50%; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+            #${PANEL_ID} .fr-hidden-column .fr-tablewrap { flex:1 1 auto; }
+            #${PANEL_ID} .fr-manual-filter-entry { display:flex; gap:3px; padding:4px; flex:0 0 auto; }
+            #${PANEL_ID} .fr-manual-filter-entry input { min-width:0; flex:1; background:#101216; color:#fff; border:1px solid #555; padding:3px; }
+
             #${PANEL_ID} .fr-tables {
                 display: flex;
                 flex: 1 1 auto;
@@ -2299,7 +2546,6 @@
                 placeholder="Select candidate / enter exclusion phrase"
                 title="Select or edit a candidate; Add saves the text as a manual exclusion"
             />
-            <button id="fr-manual-filter-add" type="button" title="Add the text in the candidate box as a manual exclusion">Add</button>
             <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
             <select id="fr-template" title="Template">
                     ${TEMPLATES.map(
@@ -2314,7 +2560,6 @@
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
         </div>
-        <div id="fr-manual-filter-list" class="fr-filter-list" hidden></div>
         <div class="fr-regex-preview-row">
             <input
                 id="fr-regex-preview"
@@ -2324,21 +2569,35 @@
                 title="Generated regular expression"
             />
             <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
+            <div class="fr-tabs" role="tablist" aria-label="Results">
+                <button type="button" class="fr-tab active" data-tab="C" aria-selected="true">C</button>
+                <button type="button" class="fr-tab" data-tab="R" aria-selected="false">R</button>
+                <button type="button" class="fr-tab" data-tab="H" aria-selected="false">H</button>
+            </div>
         </div>
         <div class="fr-tables" id="fr-tables">
+            <div class="fr-tab-panel" id="fr-tab-C">
             <div class="fr-tablewrap" id="fr-primary-wrap">
-                <div class="fr-table-heading">1. Direct FoxReplace Matches</div>
+                <div class="fr-table-heading">Candidates</div>
                 <table id="fr-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
                     <tbody id="fr-rows"></tbody>
                 </table>
             </div>
+            </div>
+            <div class="fr-tab-panel" id="fr-tab-R" hidden>
             <div class="fr-tablewrap" id="fr-secondary-wrap">
-                <div class="fr-table-heading">2. Chain, Output &amp; Duplicate Matches / Warnings</div>
+                <div class="fr-table-heading">Chain, Output &amp; Duplicate Matches / Warnings</div>
                 <table id="fr-secondary-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
                     <tbody id="fr-secondary-rows"></tbody>
                 </table>
+            </div>
+            </div>
+            <div class="fr-tab-panel fr-hidden-panel" id="fr-tab-H" hidden>
+                <div class="fr-hidden-column"><div class="fr-table-heading">Hidden phrases · occurrence count</div><div class="fr-tablewrap"><table><thead><tr><th>Phrase</th><th>Ct</th></tr></thead><tbody id="fr-hidden-rows"></tbody></table></div></div>
+                <div class="fr-hidden-column"><div class="fr-table-heading">Manual filter words · matches</div><div class="fr-tablewrap"><table><thead><tr><th>Word</th><th>Matches</th><th></th></tr></thead><tbody id="fr-manual-filter-rows"></tbody></table></div>
+                <div class="fr-manual-filter-entry"><input id="fr-hidden-filter-input" type="text" placeholder="Add manual filter word"><button id="fr-hidden-filter-add" type="button">Add</button></div></div>
             </div>
         </div>
     `;
@@ -2376,47 +2635,39 @@
             renderRows();
         });
 
-        const manualFilterAdd = panel.querySelector("#fr-manual-filter-add");
-        const addManualExclusion = () => {
-            const editor = panel.querySelector("#fr-candidate-editor");
-            const value = String(editor?.value || "").trim();
+        renderManualExclusionList();
+
+        panel.querySelectorAll(".fr-tab").forEach((button) =>
+            button.addEventListener("click", () => {
+                state.activeTab = button.dataset.tab;
+                panel.querySelectorAll(".fr-tab").forEach((tab) => {
+                    const active = tab === button;
+                    tab.classList.toggle("active", active);
+                    tab.setAttribute("aria-selected", active ? "true" : "false");
+                });
+                panel.querySelectorAll(".fr-tab-panel").forEach((content) => {
+                    content.hidden = content.id !== `fr-tab-${state.activeTab}`;
+                });
+            })
+        );
+        const hiddenFilterInput = panel.querySelector("#fr-hidden-filter-input");
+        const addHiddenFilter = () => {
+            const value = String(hiddenFilterInput?.value || "").trim();
             const normalized = normalizeManualExclusion(value);
             if (!normalized) return;
-            const existing = new Set((state.settings.manualExclusions || []).map(normalizeManualExclusion));
-            if (!existing.has(normalized)) {
+            if (
+                !(state.settings.manualExclusions || []).some((word) => normalizeManualExclusion(word) === normalized)
+            ) {
                 state.settings.manualExclusions.push(value);
                 saveSettings();
-                state.currentCandidates = processCandidates(
-                    state.accumulatedOccurrences,
-                    state.accumulatedLowercaseEvidence
-                );
-                renderManualExclusionList();
-                renderRows();
+                renderAccumulatedScan();
             }
-            if (state.selectedCandidateIdentity) {
-                if (state.selectedCandidateHadEdit)
-                    state.settings.edits[state.selectedCandidateIdentity] = state.selectedCandidateOriginalEdit;
-                else delete state.settings.edits[state.selectedCandidateIdentity];
-                saveSettings();
-            }
-            state.selectedCandidateIdentity = null;
-            state.selectedCandidateOriginalEdit = null;
-            state.selectedCandidateHadEdit = false;
-            if (editor) {
-                editor.value = "";
-                editor.placeholder = "Select candidate / enter exclusion phrase";
-            }
-            updateRegexPreview();
-            editor?.focus();
+            if (hiddenFilterInput) hiddenFilterInput.value = "";
         };
-        manualFilterAdd.addEventListener("click", addManualExclusion);
-        panel.querySelector("#fr-candidate-editor").addEventListener("keydown", (event) => {
-            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault();
-                addManualExclusion();
-            }
+        panel.querySelector("#fr-hidden-filter-add").addEventListener("click", addHiddenFilter);
+        hiddenFilterInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") addHiddenFilter();
         });
-        renderManualExclusionList();
 
         panel.querySelector("#fr-regex-preview-copy").addEventListener("click", async () => {
             const preview = document.getElementById("fr-regex-preview");
@@ -2460,6 +2711,8 @@
             state.accumulatedLowercaseEvidence.clear();
             state.lowercaseEvidenceScanKeys.clear();
             state.currentCandidates = [];
+            state.hiddenPhrases = [];
+            state.manualFilterMatchCounts = new Map((state.settings.manualExclusions || []).map((word) => [word, 0]));
             state.expandedCandidateIdentities.clear();
             state.scanDiagnostics = {
                 textRuns: 0,
