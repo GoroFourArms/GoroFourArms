@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.0
+// @version      1.1.1
 // @description  Proper-noun discovery, contextual grouping, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -1697,7 +1697,10 @@
             const matches = allMatches.filter((match) =>
                 relationMode === "direct" ? match.relation === "direct" : match.relation !== "direct"
             );
-            if (!matches.length) continue;
+            // The primary table is the candidate-discovery table: show every
+            // candidate even when FoxReplace has no corresponding rule.
+            // The secondary relationship table remains match-only.
+            if (relationMode !== "direct" && !matches.length) continue;
             renderedCandidateCount++;
             if (candidate.familyId !== lastFamilyId) {
                 lastFamilyId = candidate.familyId;
@@ -1707,7 +1710,7 @@
             const name = state.settings.edits[candidate.identityKey] ?? candidate.phrase;
             const expansionKey = `${candidate.identityKey}:${relationMode}`;
             const expanded = state.expandedCandidateIdentities.has(expansionKey);
-            const shownMatches = expanded ? matches : matches.slice(0, 1);
+            const shownMatches = matches.length ? (expanded ? matches : matches.slice(0, 1)) : [null];
 
             shownMatches.forEach((match, matchIndex) => {
                 const row = document.createElement("tr");
@@ -1783,6 +1786,19 @@
                     addCell(row, "");
                     addCell(row, "↳");
                     addCell(row, "");
+                }
+
+                if (!match) {
+                    // Keep the candidate visible; blank rule columns indicate
+                    // that no direct FoxReplace rule was found for it.
+                    addCell(row, ""); // Group
+                    addCell(row, ""); // Find
+                    addCell(row, ""); // Replace
+                    addCell(row, ""); // Type
+                    addCell(row, ""); // Case sensitivity
+                    addCell(row, ""); // Site status
+                    tbody.appendChild(row);
+                    return;
                 }
 
                 const rule = match.rule;
