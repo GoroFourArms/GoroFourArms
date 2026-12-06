@@ -1716,11 +1716,7 @@
                 const row = document.createElement("tr");
                 row.className = rowClass;
                 if (matchIndex === 0) {
-                    addCell(
-                        row,
-                        `${candidate.phraseCount} / ${candidate.familyTotalCount ?? candidate.phraseCount}`,
-                        `Candidate count: ${candidate.phraseCount}; group total: ${candidate.familyTotalCount ?? candidate.phraseCount}`
-                    );
+                    addCell(row, candidate.phraseCount, `Candidate occurrence count: ${candidate.phraseCount}`);
                     const nameCell = document.createElement("td");
                     const nameButton = document.createElement("button");
                     nameButton.type = "button";
@@ -1898,20 +1894,17 @@
                 ? "Discovery Sort ON: group by normalized right token or 2+ shared tokens; groups ordered by total count. Click for frequency-only sort."
                 : "Discovery Sort OFF: frequency-only sort. Click to group related names.";
         }
-        // Defer the second table until after the browser has committed the first table's DOM.
-        const renderSecondary = () => {
-            if (version !== state.renderVersion) return;
-            renderCandidateTableBody(
-                secondaryBody,
-                candidates,
-                "secondary",
-                true,
-                "No chain, output, or duplicate matches found."
-            );
-        };
-        if (typeof requestAnimationFrame === "function")
-            requestAnimationFrame(() => requestAnimationFrame(renderSecondary));
-        else setTimeout(renderSecondary, 0);
+        // Render in sequence into the same scroll container: the first table
+        // is populated before the second table, with no deferred callback that
+        // can be superseded by a later scan/render version.
+        if (version !== state.renderVersion) return;
+        renderCandidateTableBody(
+            secondaryBody,
+            candidates,
+            "secondary",
+            true,
+            "No chain, output, or duplicate matches found."
+        );
     }
 
     function renderManualExclusionList() {
@@ -2198,7 +2191,7 @@
                 gap: 3px;
             }
             #${PANEL_ID} .fr-tablewrap {
-                flex: 1 1 50%;
+                flex: 1 1 auto;
                 min-width: 0;
                 min-height: 0;
                 width: 100%;
@@ -2312,14 +2305,12 @@
             <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
         </div>
         <div class="fr-tables" id="fr-tables">
-            <div class="fr-tablewrap" id="fr-primary-wrap">
-                <div class="fr-table-heading">1. Direct FoxReplace Matches</div>
+            <div class="fr-tablewrap" id="fr-results-wrap">
+                <div class="fr-table-heading">1. Candidate &amp; Direct FoxReplace Matches</div>
                 <table id="fr-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
                     <tbody id="fr-rows"></tbody>
                 </table>
-            </div>
-            <div class="fr-tablewrap" id="fr-secondary-wrap">
                 <div class="fr-table-heading">2. Chain, Output &amp; Duplicate Matches / Warnings</div>
                 <table id="fr-secondary-table">
                     <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
