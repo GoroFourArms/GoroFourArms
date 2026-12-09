@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.4
-// @description  Proper-noun discovery, contextual grouping, and FoxReplace rule matching.
+// @version      1.1.5
+// @description  Proper-noun discovery, candidate counting, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -85,45 +85,6 @@
         ".advertisement",
         ".ads"
     ].join(",");
-    const STRUCTURAL_CONNECTORS = new Set(["of", "the", "&"]);
-    const LOWERCASE_EVIDENCE_MIN_CAPITALIZED_COUNT = 3;
-    // Small preservation set for romanized East Asian surnames when followed by a given-name token.
-    const ASIAN_SURNAME_PREFIXES = new Set([
-        "an",
-        "bae",
-        "baek",
-        "cho",
-        "choi",
-        "ha",
-        "han",
-        "heo",
-        "hong",
-        "hwang",
-        "jang",
-        "jeon",
-        "jeong",
-        "jung",
-        "kang",
-        "kim",
-        "ko",
-        "koo",
-        "kwon",
-        "lee",
-        "lim",
-        "moon",
-        "nam",
-        "noh",
-        "oh",
-        "park",
-        "ryu",
-        "seo",
-        "shin",
-        "son",
-        "song",
-        "yoo",
-        "yu",
-        "yoon"
-    ]);
     const ABBREVIATIONS = new Set([
         "Mr",
         "Mrs",
@@ -149,8 +110,6 @@
         hiddenPhrases: [],
         activeTab: "C",
         accumulatedOccurrences: [],
-        accumulatedLowercaseEvidence: new Map(),
-        accumulatedTextRuns: new Map(),
         isScanning: false,
         foxReplaceDatabase: loadFoxReplaceDatabase(),
         pageMatchedFoxReplaceRules: [],
@@ -794,28 +753,6 @@
         return false;
     }
 
-    // No predefined title list is used. Multi-token phrases are retained because
-    // a title-plus-name phrase may be a one-occurrence bridge between names.
-    // Single-token candidates can still be rejected when all evidence indicates
-    // sentence-position capitalization rather than a proper noun.
-
-    // Separate lowercase-evidence pass:
-    // Lowercase text is scanned selectively as negative evidence; it never creates or increases a candidate count.
-    function collectLowercaseEvidence(text, evidenceSet = new Map(), targetTokens = new Set()) {
-        if (!(targetTokens instanceof Set) || !targetTokens.size) return evidenceSet;
-
-        const snapshot = String(text || "");
-        const wordPattern = /(?<![\p{L}\p{M}\p{N}_])[\p{Ll}][\p{L}\p{M}\p{N}'’-]*(?![\p{L}\p{M}\p{N}_])/gu;
-
-        for (const match of snapshot.matchAll(wordPattern)) {
-            const key = normalizeToken(match[0], targetTokens).toLowerCase();
-            if (!key || !targetTokens.has(key)) continue;
-            evidenceSet.set(key, (evidenceSet.get(key) || 0) + 1);
-        }
-
-        return evidenceSet;
-    }
-
     function extractOccurrences(text, sourceNode = null, options = {}) {
         const occurrences = [];
         const diagnostics = options.diagnostics || null;
@@ -825,7 +762,8 @@
             .map((abbr) => abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
             .join("|");
         const tokenPattern = String.raw`(?:(?:${abbreviationPattern})\.(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|(?:${abbreviationPattern})(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|[A-Z](?:\.[A-Z]){1,}\.|[A-Z]\.|[A-Z]{2,}|[A-ZÀ-ÖØ-ÞĀ-Ž][A-Za-zà-öø-ÿā-ž0-9'’-]*)`;
-        const regex = new RegExp(`(${tokenPattern}(?: (?:(?:of|the|&) )*${tokenPattern})*)`, "g");
+        const connectorPattern = String.raw`(?:of|the|&)`;
+        const regex = new RegExp(`(${tokenPattern}(?:[ \t]+(?:${connectorPattern}[ \t]+)*${tokenPattern})*)`, "g");
         let match;
 
         while ((match = regex.exec(snapshot)) !== null) {
@@ -936,226 +874,281 @@
 
     function normalizeNameIdentity(phrase) {
         return String(phrase || "")
-            .toLowerCase()
-            .replace(/[\s-]+/g, "");
+            .normalize("NFKC")
+            .trim()
+            .replace(/[‐‑‒–—]/g, "-")
+            .split(/\s+/)
+            .map((token) => token.toLocaleLowerCase())
+            .filter(Boolean)
+            .join(" ");
     }
 
     // ---------------------------------------------------------------------
-    // 2. Sentence-start and lowercase evidence processing
+    // 2. Candidate processing
     // ---------------------------------------------------------------------
-    function getLowercaseEvidenceCount(lowercaseEvidence, value) {
-        const key = String(value || "").toLowerCase();
-        if (!key || !lowercaseEvidence) return 0;
-        if (lowercaseEvidence instanceof Map) return Number(lowercaseEvidence.get(key) || 0);
-        return lowercaseEvidence.has(key) ? 1 : 0;
-    }
-
-    function getCapitalizedNonStartCounts(occurrences) {
-        const source = (occurrences || []).filter((occ) =>
-            String(occ?.phrase || "")
-                .split(/\s+/)
-                .filter(Boolean)
-                .every((token) => !isContraction(token))
-        );
-        const knownTokens = buildKnownTokens(source);
-        const counts = new Map();
-
-        for (const occurrence of source) {
-            if (occurrence.atSentenceStart) continue;
-            const seen = new Set();
-
-            for (const rawToken of String(occurrence.phrase || "")
-                .split(/\s+/)
-                .filter(Boolean)) {
-                const token = normalizeToken(rawToken, knownTokens);
-                if (!token || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token)) continue;
-                seen.add(token.toLowerCase());
-            }
-
-            for (const key of seen) counts.set(key, (counts.get(key) || 0) + 1);
-        }
-
-        return counts;
-    }
-
-    function hasProtectedAsianSurnamePair(tokens, capitalizedNonStartCounts) {
-        if (!Array.isArray(tokens) || tokens.length < 2) return false;
-        const surname = String(tokens[0] || "").toLowerCase();
-        const givenName = String(tokens[1] || "").toLowerCase();
-        return (
-            ASIAN_SURNAME_PREFIXES.has(surname) &&
-            /[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(String(tokens[1] || "")) &&
-            (capitalizedNonStartCounts.get(givenName) || 0) > 0
-        );
-    }
-
-    // Keep low-frequency fragments only when they share useful identity evidence.
     function applyEarlyRarityFilter(candidates) {
         if (!Array.isArray(candidates) || !candidates.length) return [];
-
-        const maxCount = candidates.reduce((max, candidate) => Math.max(max, Number(candidate.phraseCount || 0)), 0);
-        const frequent = candidates.filter(
-            (candidate) => candidate.phraseCount >= 2 && candidate.phraseCount >= maxCount * 0.05
+        const maxCount = candidates.reduce(
+            (maximum, candidate) => Math.max(maximum, Number(candidate.phraseCount || 0)),
+            0
         );
-        const tokenSets = new Map(
-            candidates.map((candidate) => [candidate.identityKey, new Set(normalizeDiscoveryTokens(candidate))])
-        );
-
-        return candidates.filter((candidate) => {
-            const count = Number(candidate.phraseCount || 0);
-            if (candidate.leadingWordReducedCount > 0 || candidate.verifiedByRightToken) return true;
-            if (count >= 2 && count >= maxCount * 0.05) return true;
-
-            const own = tokenSets.get(candidate.identityKey) || new Set();
-            return frequent.some(
-                (other) =>
-                    other.identityKey !== candidate.identityKey &&
-                    [...own].some((token) => tokenSets.get(other.identityKey)?.has(token))
-            );
-        });
+        const minimumCount = Math.max(2, maxCount * 0.05);
+        return candidates.filter((candidate) => Number(candidate.phraseCount || 0) >= minimumCount);
     }
 
-    function processCandidates(occurrences, lowercaseEvidence = new Map()) {
+    function getCandidateTokens(phrase) {
+        return String(phrase || "")
+            .normalize("NFKC")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((token) =>
+                token
+                    .toLocaleLowerCase()
+                    .replace(/\.+$/, "")
+                    .replace(/[-‐‑‒–—]/g, "")
+            );
+    }
+
+    function containsTokenSequence(container, sequence) {
+        if (!sequence.length || sequence.length > container.length) return false;
+        for (let start = 0; start <= container.length - sequence.length; start++) {
+            if (sequence.every((token, offset) => container[start + offset] === token)) return true;
+        }
+        return false;
+    }
+
+    function mergeCandidateRecords(target, source) {
+        const seen = new Set(target.sourceOccurrences || []);
+        for (const occurrence of source.sourceOccurrences || []) {
+            if (!seen.has(occurrence)) {
+                seen.add(occurrence);
+                target.sourceOccurrences.push(occurrence);
+            }
+        }
+        target.nonSentenceStartCount = (target.nonSentenceStartCount || 0) + (source.nonSentenceStartCount || 0);
+        target.sentenceStartCount = (target.sentenceStartCount || 0) + (source.sentenceStartCount || 0);
+        target.phraseCount = target.sourceOccurrences.length;
+        target.occurrences = target.phraseCount;
+        target.maxTokenCount = target.phraseCount;
+        target.sortedTokenCounts = [target.phraseCount];
+        target.tokenCountsStr = String(target.phraseCount);
+        target.firstPos = Math.min(target.firstPos ?? Infinity, source.firstPos ?? Infinity);
+    }
+
+    function absorbContainedCandidates(candidates) {
+        const ordered = [...candidates].sort(
+            (a, b) =>
+                Number(b.phraseCount || 0) - Number(a.phraseCount || 0) ||
+                getCandidateTokens(b.phrase).length - getCandidateTokens(a.phrase).length ||
+                (a.firstPos ?? 0) - (b.firstPos ?? 0)
+        );
+        const absorbed = new Set();
+        for (let index = 0; index < ordered.length; index++) {
+            const parent = ordered[index];
+            if (absorbed.has(parent)) continue;
+            const parentTokens = getCandidateTokens(parent.phrase);
+            for (let childIndex = index + 1; childIndex < ordered.length; childIndex++) {
+                const child = ordered[childIndex];
+                if (absorbed.has(child)) continue;
+                const childTokens = getCandidateTokens(child.phrase);
+                if (childTokens.length >= parentTokens.length) continue;
+                if (Number(parent.phraseCount || 0) < Number(child.phraseCount || 0)) continue;
+                if (!containsTokenSequence(parentTokens, childTokens)) continue;
+                mergeCandidateRecords(parent, child);
+                absorbed.add(child);
+            }
+        }
+        return ordered.filter((candidate) => !absorbed.has(candidate));
+    }
+
+    function resolveCandidateBridges(candidates, hiddenPhrases) {
+        if (candidates.length < 2) return candidates;
+        const parents = candidates.map((_, index) => index);
+        const find = (index) => {
+            if (parents[index] !== index) parents[index] = find(parents[index]);
+            return parents[index];
+        };
+        const unite = (left, right) => {
+            const a = find(left);
+            const b = find(right);
+            if (a !== b) parents[b] = a;
+        };
+        const bridges = [
+            ...(hiddenPhrases || []).map((item) => ({ phrase: item.phrase })),
+            ...candidates.map((item) => ({ phrase: item.phrase }))
+        ];
+        const spansFor = (bridgeTokens, candidateTokens) => {
+            const spans = [];
+            for (let start = 0; start <= bridgeTokens.length - candidateTokens.length; start++) {
+                if (candidateTokens.every((token, offset) => bridgeTokens[start + offset] === token)) {
+                    spans.push([start, start + candidateTokens.length]);
+                }
+            }
+            return spans;
+        };
+        const bridgeChoices = [];
+        for (const bridge of bridges) {
+            const bridgeTokens = getCandidateTokens(bridge.phrase);
+            if (bridgeTokens.length < 3) continue;
+            const displayTokens = String(bridge.phrase).trim().split(/\s+/).filter(Boolean);
+            const matches = [];
+            for (let index = 0; index < candidates.length; index++) {
+                const candidateTokens = getCandidateTokens(candidates[index].phrase);
+                if (candidateTokens.length < 2) continue;
+                const spans = spansFor(bridgeTokens, candidateTokens);
+                if (spans.length) matches.push({ index, spans });
+            }
+            for (let left = 0; left < matches.length; left++) {
+                for (let right = left + 1; right < matches.length; right++) {
+                    const a = matches[left];
+                    const b = matches[right];
+                    const overlap = a.spans.some(([a0, a1]) =>
+                        b.spans.some(([b0, b1]) => Math.max(a0, b0) < Math.min(a1, b1))
+                    );
+                    if (!overlap) continue;
+                    unite(a.index, b.index);
+                    const start = Math.min(...a.spans.map((span) => span[0]), ...b.spans.map((span) => span[0]));
+                    const end = Math.max(...a.spans.map((span) => span[1]), ...b.spans.map((span) => span[1]));
+                    bridgeChoices.push({
+                        left: a.index,
+                        right: b.index,
+                        phrase: displayTokens.slice(start, end).join(" "),
+                        spanLength: end - start,
+                        bridgeLength: displayTokens.length
+                    });
+                }
+            }
+        }
+
+        const groups = new Map();
+        candidates.forEach((candidate, index) => {
+            const root = find(index);
+            if (!groups.has(root)) groups.set(root, []);
+            groups.get(root).push({ candidate, index });
+        });
+        const output = [];
+        for (const [root, entries] of groups) {
+            const members = entries.map((entry) => entry.candidate);
+            if (members.length === 1) {
+                output.push(members[0]);
+                continue;
+            }
+            const merged = { ...members[0], sourceOccurrences: [...(members[0].sourceOccurrences || [])] };
+            for (let index = 1; index < members.length; index++) mergeCandidateRecords(merged, members[index]);
+            const memberIndices = new Set(entries.map((entry) => entry.index));
+            const matchingBridge = bridgeChoices
+                .filter((choice) => memberIndices.has(choice.left) && memberIndices.has(choice.right))
+                .sort((a, b) => b.spanLength - a.spanLength || a.bridgeLength - b.bridgeLength)[0];
+            if (matchingBridge?.phrase) merged.phrase = matchingBridge.phrase;
+            merged.normalizedTokens = merged.phrase.split(/\s+/).filter(Boolean);
+            merged.identity = normalizeNameIdentity(merged.phrase);
+            merged.identityKey = merged.identity;
+            output.push(merged);
+        }
+        return output;
+    }
+
+    function processCandidates(occurrences) {
         const phraseMap = new Map();
         const hiddenMap = new Map();
-        const source = (occurrences || []).filter((occ) => {
-            const tokens = String(occ?.phrase || "")
+        const source = (occurrences || []).filter((occurrence) => {
+            const tokens = String(occurrence?.phrase || "")
                 .split(/\s+/)
                 .filter(Boolean);
             return tokens.length > 0 && tokens.every((token) => !isContraction(token));
         });
         const knownTokens = buildKnownTokens(source);
-        const capitalizedNonStartCounts = getCapitalizedNonStartCounts(source);
         const prepared = [];
 
-        const addHidden = (phrase, atStart) => {
+        const addHidden = (phrase) => {
             const existing = hiddenMap.get(phrase) || { phrase, count: 0, sentenceStartCount: 0 };
             existing.count++;
-            if (atStart) existing.sentenceStartCount++;
+            existing.sentenceStartCount++;
             hiddenMap.set(phrase, existing);
         };
 
-        for (const occ of source) {
-            const original = String(occ.phrase || "").trim();
+        for (const occurrence of source) {
+            const original = String(occurrence.phrase || "").trim();
             if (!original || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(original)) continue;
-
-            let tokens = original
+            const tokens = original
                 .split(/\s+/)
                 .filter(Boolean)
                 .map((token) => normalizeToken(token, knownTokens));
-            let atStart = !!occ.atSentenceStart;
-            let verifiedByRightToken = false;
-            let leadingWordRemoved = false;
-
-            // Only the original first token of a sentence receives this special test.
-            if (atStart && tokens.length > 0) {
-                const first = tokens[0];
-                const firstKey = first.toLowerCase();
-                const nonStartCount = capitalizedNonStartCounts.get(firstKey) || 0;
-                const protectedSurnamePair = hasProtectedAsianSurnamePair(tokens, capitalizedNonStartCounts);
-                const hasNoNonStartEvidence = nonStartCount === 0;
-                const hasLowercaseDominance =
-                    nonStartCount >= LOWERCASE_EVIDENCE_MIN_CAPITALIZED_COUNT &&
-                    getLowercaseEvidenceCount(lowercaseEvidence, firstKey) > nonStartCount;
-
-                if (protectedSurnamePair) {
-                    verifiedByRightToken = true;
-                } else if (firstKey !== "i" && (hasNoNonStartEvidence || hasLowercaseDominance)) {
-                    // Remove exactly the original first token. The next token is no longer sentence-initial.
-                    tokens.shift();
-                    leadingWordRemoved = true;
-                }
-
-                // Sentence-initial I remains a pronoun, not a name candidate.
-                if (tokens.length > 0 && tokens[0].toLowerCase() === "i") {
-                    addHidden(original, true);
-                    continue;
-                }
-
-                // Removing the invalid first token makes the next capitalized token eligible.
-                if (leadingWordRemoved) atStart = false;
-            }
-
-            const phrase = tokens.join(" ").trim();
-            if (!phrase || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(phrase)) {
-                addHidden(original, !!occ.atSentenceStart);
-                continue;
-            }
-
-            if (leadingWordRemoved) addHidden(original, !!occ.atSentenceStart);
-            prepared.push({
-                occ,
-                original,
-                phrase,
-                atStart,
-                leadingWordRemoved,
-                verifiedByRightToken
-            });
+            if (!tokens.length) continue;
+            prepared.push({ occurrence, original, phrase: tokens.join(" "), atStart: !!occurrence.atSentenceStart });
         }
 
-        const addCandidateOccurrence = (item, sentenceStart) => {
-            const key = normalizeNameIdentity(item.phrase);
-            const tokens = item.phrase.split(/\s+/).filter(Boolean);
-            if (!phraseMap.has(key)) {
-                phraseMap.set(key, {
-                    identity: key,
-                    identityKey: key,
-                    phrase: item.phrase,
-                    normalizedTokens: tokens,
-                    sourceOccurrences: [],
-                    occurrences: 0,
-                    nonSentenceStartCount: 0,
-                    sentenceStartCount: 0,
-                    leadingWordReducedCount: 0,
-                    verifiedByRightToken: false,
-                    firstPos: item.occ.position ?? item.occ.startPos ?? 0
-                });
-            }
-
-            const candidate = phraseMap.get(key);
-            candidate.sourceOccurrences.push(item.occ);
-            if (sentenceStart) candidate.sentenceStartCount++;
-            else candidate.nonSentenceStartCount++;
-            if (item.leadingWordRemoved) candidate.leadingWordReducedCount++;
-            if (item.verifiedByRightToken) candidate.verifiedByRightToken = true;
-            candidate.firstPos = Math.min(candidate.firstPos, item.occ.position ?? item.occ.startPos ?? 0);
-            return candidate;
-        };
-
-        // Non-sentence-start occurrences establish ordinary candidates.
+        // Stage 1: only non-sentence-start occurrences establish candidate identities.
         for (const item of prepared) {
             if (item.atStart) continue;
-            addCandidateOccurrence(item, false);
+            const identity = normalizeNameIdentity(item.phrase);
+            if (!phraseMap.has(identity)) {
+                phraseMap.set(identity, {
+                    identity,
+                    identityKey: identity,
+                    phrase: item.phrase,
+                    normalizedTokens: item.phrase.split(/\s+/).filter(Boolean),
+                    sourceOccurrences: [],
+                    nonSentenceStartCount: 0,
+                    sentenceStartCount: 0,
+                    firstPos: item.occurrence.position ?? item.occurrence.startPos ?? 0
+                });
+            }
+            const candidate = phraseMap.get(identity);
+            candidate.sourceOccurrences.push(item.occurrence);
+            candidate.nonSentenceStartCount++;
+            candidate.firstPos = Math.min(
+                candidate.firstPos,
+                item.occurrence.position ?? item.occurrence.startPos ?? 0
+            );
         }
 
-        // Sentence-start occurrences count only after independent verification.
+        const established = [...phraseMap.values()];
+        const candidateMatchMap = new Map();
+        for (const candidate of established) {
+            const compactKey = getCandidateTokens(candidate.phrase).join("");
+            if (!candidateMatchMap.has(compactKey)) candidateMatchMap.set(compactKey, []);
+            candidateMatchMap.get(compactKey).push(candidate);
+        }
+
+        // Stage 2: sentence-start phrases only add counts to the longest existing suffix match.
+        // Compact comparison also recognizes Tae-min / Taemin / Tae Min without merging
+        // those independently established spellings until discovery normalization.
         for (const item of prepared) {
             if (!item.atStart) continue;
-
-            const fullCandidate = phraseMap.get(normalizeNameIdentity(item.phrase));
-            if (fullCandidate) {
-                addCandidateOccurrence(item, true);
-                continue;
+            addHidden(item.original);
+            const tokens = item.phrase.split(/\s+/).filter(Boolean);
+            let best = null;
+            let bestLength = 0;
+            for (let start = 0; start < tokens.length; start++) {
+                const suffix = tokens.slice(start).join(" ");
+                const compactKey = getCandidateTokens(suffix).join("");
+                const matching = candidateMatchMap.get(compactKey) || [];
+                const candidate = [...matching].sort(
+                    (a, b) =>
+                        Number(b.nonSentenceStartCount || 0) - Number(a.nonSentenceStartCount || 0) ||
+                        String(a.phrase || "").localeCompare(String(b.phrase || ""))
+                )[0];
+                const length = tokens.length - start;
+                if (candidate && length > bestLength) {
+                    best = candidate;
+                    bestLength = length;
+                }
             }
-
-            if (item.verifiedByRightToken) {
-                addCandidateOccurrence(item, true);
-                continue;
+            if (best) {
+                best.sourceOccurrences.push(item.occurrence);
+                best.sentenceStartCount++;
+                best.firstPos = Math.min(
+                    best.firstPos ?? Infinity,
+                    item.occurrence.position ?? item.occurrence.startPos ?? Infinity
+                );
             }
-
-            addHidden(item.original, true);
         }
 
-        const candidates = [...phraseMap.values()].filter(
-            (candidate) => candidate.nonSentenceStartCount > 0 || candidate.verifiedByRightToken
-        );
-
-        state.hiddenPhrases = [...hiddenMap.values()].sort(
-            (a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase)
-        );
-
-        const counted = candidates.map((candidate) => {
-            const phraseCount = candidate.nonSentenceStartCount + candidate.sentenceStartCount;
+        // Stage 3: finalize counts, absorb contained phrases, then apply rarity without token exemptions.
+        const counted = established.map((candidate) => {
+            const phraseCount = candidate.sourceOccurrences.length;
             return {
                 ...candidate,
                 occurrences: phraseCount,
@@ -1165,12 +1158,22 @@
                 tokenCountsStr: String(phraseCount)
             };
         });
+        const absorbed = absorbContainedCandidates(counted);
+        const rareFiltered = applyEarlyRarityFilter(absorbed);
 
-        return applyEarlyRarityFilter(counted);
+        state.hiddenPhrases = [...hiddenMap.values()].sort(
+            (a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase)
+        );
+
+        // Stage 4: hidden sentence-start phrases bridge surviving established candidates.
+        const bridged = resolveCandidateBridges(rareFiltered, state.hiddenPhrases);
+        return bridged.sort(
+            (a, b) => Number(b.phraseCount || 0) - Number(a.phraseCount || 0) || (a.firstPos ?? 0) - (b.firstPos ?? 0)
+        );
     }
 
     // ---------------------------------------------------------------------
-    // 4. Regex generation (ASCII-compatible templates + K2 fix + longer-phrase matching)
+    // 3. Regex generation (ASCII-compatible templates + K2 fix + longer-phrase matching)
     // ---------------------------------------------------------------------
     function generateRegex(phrase, template) {
         const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1636,225 +1639,152 @@
     // 3. Discovery grouping & within-group count sorting
     // ---------------------------------------------------------------------
     function normalizeDiscoveryTokens(candidate) {
-        const rawTokens =
-            Array.isArray(candidate.normalizedTokens) && candidate.normalizedTokens.length
-                ? candidate.normalizedTokens
-                : String(candidate.phrase || "").split(/\s+/);
-        const tokens = rawTokens
-            .map((token) =>
-                String(token || "")
-                    .normalize("NFKC")
-                    .toLocaleLowerCase()
-                    .replace(/[-‐‑‒–—\s]/g, "")
-            )
-            .filter(Boolean);
-        // These romanization forms are equivalent: I-ryeong, I ryeong, and Iryeong.
-        for (let index = 0; index < tokens.length - 1; index++) {
-            if (tokens[index] === "i" && tokens[index + 1] === "ryeong") {
-                tokens.splice(index, 2, "iryeong");
-                break;
-            }
-        }
-        return tokens;
+        return getCandidateTokens(candidate.phrase || "");
     }
 
     function getDiscoveryCandidates(originalCandidates) {
-        if (!originalCandidates.length) return [];
+        if (!Array.isArray(originalCandidates) || !originalCandidates.length) return [];
+        const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
         const candidates = originalCandidates.map((candidate) => ({
             ...candidate,
             discoveryTokens: normalizeDiscoveryTokens(candidate)
         }));
-        const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
-        const compareMembers = (a, b) =>
+        const sortByFrequency = (a, b) =>
             getCount(b) - getCount(a) ||
             (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
             String(a.phrase || "").localeCompare(String(b.phrase || ""));
-        if (state.settings.discoverySortActive === false)
-            return [...candidates].sort(compareMembers).map((member, index) => ({
-                ...member,
+
+        if (state.settings.discoverySortActive === false) {
+            return candidates.sort(sortByFrequency).map((candidate, index) => ({
+                ...candidate,
                 familyId: `flat-${index}`,
-                familyTotalCount: getCount(member),
-                familyMaxCount: getCount(member)
+                familyTotalCount: getCount(candidate),
+                familyMaxCount: getCount(candidate)
             }));
-
-        const titles = new Set([
-            "director",
-            "managing",
-            "executive",
-            "president",
-            "manager",
-            "doctor",
-            "dr",
-            "mr",
-            "mrs",
-            "ms",
-            "miss",
-            "madam",
-            "lady",
-            "sir",
-            "professor",
-            "prof",
-            "captain",
-            "chief",
-            "chairman",
-            "chairwoman",
-            "ceo",
-            "owner",
-            "actress",
-            "actor",
-            "author",
-            "master",
-            "young",
-            "elder",
-            "senior"
-        ]);
-        const coreTokens = (candidate) =>
-            candidate.discoveryTokens.filter((token) => !titles.has(token) && !STRUCTURAL_CONNECTORS.has(token));
-        const parents = candidates.map((_, index) => index);
-        const find = (index) => {
-            let root = index;
-            while (parents[root] !== root) root = parents[root];
-            while (parents[index] !== index) {
-                const next = parents[index];
-                parents[index] = root;
-                index = next;
-            }
-            return root;
-        };
-        const unite = (a, b) => {
-            const ra = find(a),
-                rb = find(b);
-            if (ra !== rb) parents[rb] = ra;
-        };
-        const hasTitle = (candidate) => candidate.discoveryTokens.some((token) => titles.has(token));
-        const titlePrefix = (candidate) =>
-            candidate.discoveryTokens.length > 1 && titles.has(candidate.discoveryTokens[0])
-                ? candidate.discoveryTokens[0]
-                : "";
-
-        // Strong anchors: same rightmost non-title name token. Titles are stripped
-        // before comparing complete name cores, so competing titles alone never merge people.
-        for (let left = 0; left < candidates.length; left++) {
-            const a = coreTokens(candidates[left]);
-            if (!a.length) continue;
-            for (let right = left + 1; right < candidates.length; right++) {
-                const b = coreTokens(candidates[right]);
-                if (!b.length) continue;
-                const sameRight =
-                    a[a.length - 1] === b[b.length - 1] &&
-                    (!hasTitle(candidates[left]) || !hasTitle(candidates[right]));
-                const shared = a.filter((token) => b.includes(token));
-                const sameCore =
-                    a.length === b.length &&
-                    a.every((token, index) => token === b[index]) &&
-                    (a.length >= 2 ||
-                        !hasTitle(candidates[left]) ||
-                        !hasTitle(candidates[right]) ||
-                        titlePrefix(candidates[left]) === titlePrefix(candidates[right]));
-                const originalA = candidates[left].discoveryTokens;
-                const originalB = candidates[right].discoveryTokens;
-                const bridge = shared.some(
-                    (token) =>
-                        (a[a.length - 1] === token &&
-                            ((originalB.indexOf(token) >= 1 && b.length > 1) || !hasTitle(candidates[right]))) ||
-                        (b[b.length - 1] === token &&
-                            ((originalA.indexOf(token) >= 1 && a.length > 1) || !hasTitle(candidates[left])))
-                );
-                const sharedTwo = shared.length >= 2;
-                // Exact same name core permits alternate titles; a right-anchor or
-                // bridge connects related fragments but does not equate the titles.
-                if (sameCore || (sameRight && a.length > 1 && b.length > 1) || sharedTwo || bridge) unite(left, right);
-            }
         }
 
-        // Hidden sentence-start phrases may act as bridges between already-discovered
-        // candidates. They never become candidates themselves through this path.
-        for (const hidden of state.hiddenPhrases || []) {
-            const bridgeTokens = normalizeDiscoveryTokens({ phrase: hidden.phrase }).filter(
-                (token) => !titles.has(token) && !STRUCTURAL_CONNECTORS.has(token)
+        // Only complete compact-phrase equivalence is grouped. Shared tokens never create a relationship.
+        const groups = new Map();
+        for (const candidate of candidates) {
+            const key = candidate.discoveryTokens.join("");
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(candidate);
+        }
+
+        const output = [];
+        for (const members of groups.values()) {
+            const representative = [...members].sort(sortByFrequency)[0];
+            const spellings = new Set(members.map((member) => String(member.phrase || "").trim()));
+            let displayPhrase = representative.phrase;
+            const hasHyphen = [...spellings].some((phrase) => /[-‐‑‒–—]/.test(phrase));
+            const hasSegmentationVariant = members.some(
+                (member) => member.discoveryTokens.length !== representative.discoveryTokens.length
             );
-            if (bridgeTokens.length < 2) continue;
-            for (let left = 0; left < candidates.length; left++) {
-                const leftCore = coreTokens(candidates[left]);
-                if (!leftCore.some((token) => bridgeTokens.includes(token))) continue;
-                for (let right = left + 1; right < candidates.length; right++) {
-                    const rightCore = coreTokens(candidates[right]);
-                    if (!rightCore.some((token) => bridgeTokens.includes(token))) continue;
-                    const sharedByBridge = bridgeTokens.filter(
-                        (token) => leftCore.includes(token) && rightCore.includes(token)
-                    );
-                    const positionalBridge = bridgeTokens.some(
-                        (token, index) => index >= 1 && leftCore.includes(token) && rightCore.includes(token)
-                    );
-                    if (sharedByBridge.length >= 1 && positionalBridge) unite(left, right);
+            if (spellings.size > 1 && (hasHyphen || hasSegmentationVariant)) {
+                const shortest = [...members].sort(
+                    (a, b) =>
+                        a.discoveryTokens.length - b.discoveryTokens.length ||
+                        (hasHyphen
+                            ? Number(!/[-‐‑‒–—]/.test(String(a.phrase || ""))) -
+                              Number(!/[-‐‑‒–—]/.test(String(b.phrase || "")))
+                            : 0) ||
+                        sortByFrequency(a, b)
+                )[0];
+                const baseTokens = String(shortest.phrase || "")
+                    .trim()
+                    .split(/\s+/)
+                    .filter(Boolean);
+                const alternatives = members
+                    .filter((member) => member.discoveryTokens.length > baseTokens.length)
+                    .sort((a, b) => b.discoveryTokens.length - a.discoveryTokens.length);
+                let canonicalTokens = baseTokens.map((token) =>
+                    token
+                        .replace(/[-‐‑‒–—]/g, " ")
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .join("-")
+                );
+                for (const alternative of alternatives) {
+                    const parts = String(alternative.phrase || "")
+                        .trim()
+                        .split(/\s+/)
+                        .filter(Boolean);
+                    const aligned = [];
+                    let partIndex = 0;
+                    let valid = true;
+                    for (const baseToken of baseTokens) {
+                        const target = getCandidateTokens(baseToken).join("");
+                        let combined = "";
+                        const group = [];
+                        while (partIndex < parts.length && combined.length < target.length) {
+                            const piece = parts[partIndex++];
+                            group.push(piece);
+                            combined += getCandidateTokens(piece).join("");
+                            if (combined === target) break;
+                            if (!target.startsWith(combined)) {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        if (!valid || combined !== target) {
+                            valid = false;
+                            break;
+                        }
+                        aligned.push(
+                            group
+                                .map((piece) =>
+                                    piece
+                                        .replace(/[-‐‑‒–—]/g, " ")
+                                        .split(/\s+/)
+                                        .filter(Boolean)
+                                        .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+                                        .join("-")
+                                )
+                                .join("-")
+                        );
+                    }
+                    if (valid && partIndex === parts.length) {
+                        canonicalTokens = aligned;
+                        break;
+                    }
                 }
+                displayPhrase = canonicalTokens
+                    .map((token) =>
+                        token
+                            .split("-")
+                            .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
+                            .join("-")
+                    )
+                    .join(" ");
             }
-        }
-
-        // Single-token fragments attach only when uniquely resolved. A title fragment
-        // such as Director is ambiguous if multiple distinct Director+name candidates exist.
-        for (let index = 0; index < candidates.length; index++) {
-            const tokens = coreTokens(candidates[index]);
-            if (tokens.length !== 1) continue;
-            const token = tokens[0];
-            const matching = [];
-            for (let other = 0; other < candidates.length; other++) {
-                if (other === index) continue;
-                const otherCore = coreTokens(candidates[other]);
-                const otherSupportsWeakAnchor =
-                    otherCore.includes(token) &&
-                    (!hasTitle(candidates[other]) ||
-                        (otherCore.length > 1 && candidates[other].discoveryTokens.indexOf(token) >= 1));
-                if (otherSupportsWeakAnchor || titlePrefix(candidates[other]) === token) matching.push(other);
-            }
-            const roots = [...new Set(matching.map(find))];
-            if (roots.length === 1) unite(index, roots[0]);
-        }
-
-        // Title-only fragments are not name anchors. Attach only when exactly one
-        // candidate family contains that title; competing names keep it unassigned.
-        for (let index = 0; index < candidates.length; index++) {
-            if (coreTokens(candidates[index]).length) continue;
-            const titleTokens = candidates[index].discoveryTokens;
-            if (!titleTokens.length) continue;
-            const matches = [];
-            for (let other = 0; other < candidates.length; other++) {
-                if (other === index || !titleTokens.some((token) => candidates[other].discoveryTokens.includes(token)))
-                    continue;
-                if (coreTokens(candidates[other]).length) matches.push(other);
-            }
-            const roots = [...new Set(matches.map(find))];
-            if (roots.length === 1) unite(index, roots[0]);
-        }
-
-        const groupsByRoot = new Map();
-        candidates.forEach((candidate, index) => {
-            const root = find(index);
-            if (!groupsByRoot.has(root)) groupsByRoot.set(root, []);
-            groupsByRoot.get(root).push(candidate);
-        });
-        const groups = [...groupsByRoot.entries()].map(([root, members]) => {
-            const sorted = [...members].sort(compareMembers);
-            return {
-                root,
-                totalCount: sorted.reduce((sum, item) => sum + getCount(item), 0),
-                maxCount: Math.max(...sorted.map(getCount)),
-                firstPos: Math.min(...sorted.map((item) => item.firstPos ?? 0)),
-                members: sorted
+            const sourceOccurrences = [...new Set(members.flatMap((member) => member.sourceOccurrences || []))];
+            const summedCount = members.reduce((sum, member) => sum + getCount(member), 0);
+            const count = sourceOccurrences.length || summedCount;
+            const merged = {
+                ...representative,
+                phrase: displayPhrase,
+                identity: normalizeNameIdentity(displayPhrase),
+                identityKey: normalizeNameIdentity(displayPhrase),
+                normalizedTokens: displayPhrase.split(/\s+/).filter(Boolean),
+                discoveryTokens: getCandidateTokens(displayPhrase),
+                sourceOccurrences,
+                nonSentenceStartCount: members.reduce(
+                    (sum, member) => sum + Number(member.nonSentenceStartCount || 0),
+                    0
+                ),
+                sentenceStartCount: members.reduce((sum, member) => sum + Number(member.sentenceStartCount || 0), 0),
+                phraseCount: count,
+                occurrences: count,
+                familyId: `family-${output.length}`,
+                familyTotalCount: count,
+                familyMaxCount: Math.max(...members.map(getCount))
             };
-        });
-        groups.sort(
-            (a, b) =>
-                b.totalCount - a.totalCount || b.maxCount - a.maxCount || a.firstPos - b.firstPos || a.root - b.root
-        );
-        return groups.flatMap((group, groupIndex) =>
-            group.members.map((member) => ({
-                ...member,
-                familyId: `family-${group.root}-${groupIndex}`,
-                familyTotalCount: group.totalCount,
-                familyMaxCount: group.maxCount
-            }))
-        );
+            output.push(merged);
+        }
+        return output.sort(sortByFrequency).map((candidate, index) => ({
+            ...candidate,
+            familyId: `family-${index}`
+        }));
     }
 
     // ---------------------------------------------------------------------
@@ -1907,7 +1837,13 @@
             }
 
             const rowClass = familyBand === 0 ? "fr-family-even" : "fr-family-odd";
-            const name = state.settings.edits[candidate.identityKey] ?? candidate.phrase;
+            const legacyIdentityKey = String(candidate.phrase || "")
+                .toLocaleLowerCase()
+                .replace(/[\s-]+/g, "");
+            const name =
+                state.settings.edits[candidate.identityKey] ??
+                state.settings.edits[legacyIdentityKey] ??
+                candidate.phrase;
             const expansionKey = `${candidate.identityKey}:${relationMode}`;
             const expanded = state.expandedCandidateIdentities.has(expansionKey);
             const shownMatches = matches.length ? (expanded ? matches : matches.slice(0, 1)) : [null];
@@ -2097,7 +2033,7 @@
             const d = state.scanDiagnostics;
 
             status.textContent = `${d.candidates} candidates · ${directCount} direct · ${secondaryCount} secondary`;
-            status.title = `Visible text runs: ${d.textRuns}; characters: ${d.textCharacters}; new capitalized occurrences this scan: ${d.newOccurrences}; accumulated occurrences: ${d.totalOccurrences}; lowercase evidence is scanned only for first-token candidates with at least ${LOWERCASE_EVIDENCE_MIN_CAPITALIZED_COUNT} capitalized non-start occurrences; it never adds counts. ${d.lastError || ""}`;
+            status.title = `Visible text runs: ${d.textRuns}; characters: ${d.textCharacters}; new capitalized occurrences this scan: ${d.newOccurrences}; accumulated occurrences: ${d.totalOccurrences}. Sentence-start phrases support established candidates or bridge them; they never establish candidates. ${d.lastError || ""}`;
         }
 
         renderCandidateTableBody(
@@ -2118,8 +2054,8 @@
             sortButton.textContent = "↕";
             sortButton.setAttribute("aria-pressed", active ? "true" : "false");
             sortButton.title = active
-                ? "Discovery Sort ON: group by normalized right token or 2+ shared tokens; groups ordered by total count. Click for frequency-only sort."
-                : "Discovery Sort OFF: frequency-only sort. Click to group related names.";
+                ? "Discovery Sort ON: merge only equivalent complete normalized phrases; sort by combined count. Click for frequency-only sort."
+                : "Discovery Sort OFF: frequency-only sort without equivalence grouping. Click to group equivalent complete phrases.";
         }
 
         const renderSecondary = () => {
@@ -2168,38 +2104,7 @@
         }
     }
     function renderAccumulatedScan() {
-        const knownTokens = buildKnownTokens(state.accumulatedOccurrences);
-        const capitalizedCounts = getCapitalizedNonStartCounts(state.accumulatedOccurrences);
-        const sentenceStartFirstTokens = new Set();
-
-        for (const occurrence of state.accumulatedOccurrences) {
-            if (!occurrence.atSentenceStart) continue;
-            const firstToken = String(occurrence.phrase || "")
-                .split(/\s+/)
-                .filter(Boolean)[0];
-            const normalizedFirstToken = firstToken ? normalizeToken(firstToken, knownTokens).toLowerCase() : "";
-            if (normalizedFirstToken && normalizedFirstToken !== "i")
-                sentenceStartFirstTokens.add(normalizedFirstToken);
-        }
-
-        const highValueTokens = new Set(
-            [...capitalizedCounts.entries()]
-                .filter(
-                    ([token, count]) =>
-                        count >= LOWERCASE_EVIDENCE_MIN_CAPITALIZED_COUNT && sentenceStartFirstTokens.has(token)
-                )
-                .map(([token]) => token)
-        );
-        const lowercaseEvidence = new Map();
-
-        if (highValueTokens.size) {
-            for (const text of state.accumulatedTextRuns.values()) {
-                collectLowercaseEvidence(text, lowercaseEvidence, highValueTokens);
-            }
-        }
-
-        state.accumulatedLowercaseEvidence = lowercaseEvidence;
-        state.currentCandidates = processCandidates(state.accumulatedOccurrences, lowercaseEvidence);
+        state.currentCandidates = processCandidates(state.accumulatedOccurrences);
         state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
         renderRows();
     }
@@ -2232,7 +2137,9 @@
 
         try {
             const extracted = extractVisibleText(document.body);
-            const existingKeys = new Set(state.accumulatedOccurrences.map((occurrence) => occurrence.scanKey));
+            const existingByKey = new Map(
+                state.accumulatedOccurrences.map((occurrence) => [occurrence.scanKey, occurrence])
+            );
             let position = state.accumulatedOccurrences.reduce(
                 (max, occurrence) => Math.max(max, (occurrence.position ?? -1) + 1),
                 0
@@ -2244,18 +2151,19 @@
                 const runText = String(run.text || "");
                 textCharacters += runText.length;
                 const runNodes = run.segments.map((segment) => segment.node);
-                const evidenceKey = `${getScannedNodeId(runNodes[0])}:${runText}`;
-                if (!state.accumulatedTextRuns.has(evidenceKey)) {
-                    state.accumulatedTextRuns.set(evidenceKey, runText);
-                }
-
                 const occurrences = extractRunOccurrences(run);
                 for (const occurrence of occurrences) {
                     occurrence.sourceNodes = runNodes;
                     const scanKey = getOccurrenceScanKey(occurrence);
-                    if (existingKeys.has(scanKey)) continue;
-                    existingKeys.add(scanKey);
+                    const existing = existingByKey.get(scanKey);
+                    if (existing) {
+                        // Refresh sentence-start classification if surrounding text changed
+                        // while the same source-node range remained stable.
+                        existing.atSentenceStart = occurrence.atSentenceStart;
+                        continue;
+                    }
                     occurrence.scanKey = scanKey;
+                    existingByKey.set(scanKey, occurrence);
                     occurrence.position = position++;
                     newOccurrences.push(occurrence);
                 }
@@ -2669,8 +2577,6 @@
 
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
-            state.accumulatedLowercaseEvidence.clear();
-            state.accumulatedTextRuns.clear();
             state.currentCandidates = [];
             state.hiddenPhrases = [];
             state.expandedCandidateIdentities.clear();

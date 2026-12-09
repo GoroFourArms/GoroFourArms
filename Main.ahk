@@ -9,23 +9,24 @@ SetMouseDelay -1
 ; GLOBAL STATE
 ;==================================================
 
-global tab1Mode := false
 global scrollMode := false
 global toggle := false
 global clicking := false
 global interval := 120
+global splitGui := 0
 
 ;==================================================
 ; WINDOWS SOUND SYSTEM
 ;==================================================
 
 PlayWinSound(type := "ok") {
-    static last := 0
+    static last := Map()
+    now := A_TickCount
 
-    if (A_TickCount - last < 150)
+    if last.Has(type) && (now - last[type] < 150)
         return
 
-    last := A_TickCount
+    last[type] := now
 
     switch type {
         case "on":    SoundPlay "*64"
@@ -35,16 +36,6 @@ PlayWinSound(type := "ok") {
         default:      SoundPlay "*64"
     }
 }
-
-;==================================================
-; BASIC HOTKEYS
-;==================================================
-
-^+F23::Send("^+{F12}")
-Media_Next::Send("^+{F11}")
-Media_Prev::Send("^+{F10}")
-AppsKey::Click("Right")
-^+F24::Click("Middle")
 
 ;==================================================
 ; NUMLOCK CONDITIONAL KEYS
@@ -99,60 +90,18 @@ ScrollPage() {
 
 ;==================================================
 ; ALWAYS ON TOP
+; Hotkey: Ctrl + Alt + Space
 ;==================================================
 
-^Space::{
+^!Space::{
+    isTopmost := !!(WinGetExStyle("A") & 0x8)
     WinSetAlwaysOnTop(-1, "A")
-    PlayWinSound("on")
-}
-
-;==================================================
-; TAB MODE
-;==================================================
-
-Insert::{
-    static debounce := false
-
-    if debounce
-        return
-
-    debounce := true
-    SetTimer(() => debounce := false, -150)
-
-    global tab1Mode
-
-    tab1Mode := !tab1Mode
-    PlayWinSound(tab1Mode ? "on" : "off")
-
-    SetTimer(Tab1Routine, 0)
-
-    if tab1Mode {
-        Tab1Routine()
-        SetTimer(Tab1Routine, 480000)
-    }
-}
-
-Tab1Routine() {
-    static busy := false
-
-    if busy
-        return
-
-    busy := true
-
-    Send("^1")
-    Sleep(120)
-
-    Send("{F14}")
-    Sleep(120)
-
-    Send("^{Tab}")
-
-    busy := false
+    PlayWinSound(isTopmost ? "off" : "on")
 }
 
 ;==================================================
 ; AUTOCLICKER
+; Hotkey: F20
 ;==================================================
 
 F20::{
@@ -215,6 +164,7 @@ ClickLoop() {
 
 ;==================================================
 ; SPEED CONTROL
+; Pause = faster; Ctrl + Break = slower
 ;==================================================
 
 Pause::{
@@ -257,10 +207,10 @@ F16::SoundSetVolume(50)
 F18::SoundSetVolume(100)
 
 ;==================================================
-; TEXT SPLITTER PANEL (Ctrl + Shift + S)
+; TEXT SPLITTER PANEL (Ctrl + Alt + S)
 ;==================================================
 
-^+s:: {
+^!s::{
     PlayWinSound("click")
 
     old := A_Clipboard
@@ -279,20 +229,30 @@ F18::SoundSetVolume(100)
 
     maxChars := 40000
     totalChars := StrLen(fullText)
-    partsCount := Ceil(totalChars / maxChars)
 
-    arrLines := StrSplit(fullText, "`n", "`r")
+    global splitGui
+    if IsObject(splitGui)
+        try splitGui.Destroy()
 
-    global splitGui := Gui("+AlwaysOnTop", "Text Splitter Panel")
+    splitGui := Gui("+AlwaysOnTop", "Text Splitter Panel")
     splitGui.SetFont("s10", "Segoe UI")
     splitGui.Add("Text", "w300", "Click a button to copy that part:")
 
     startPos := 1
+    partNum := 1
 
-    Loop partsCount {
+    while (startPos <= totalChars) {
         remainingChars := totalChars - startPos + 1
-        remainingParts := partsCount - A_Index + 1
-        chunkSize := Min(maxChars, Ceil(remainingChars / remainingParts))
+        chunkSize := Min(maxChars, remainingChars)
+        chunkText := SubStr(fullText, startPos, chunkSize)
+
+        ; Prefer the last newline within the limit.
+        ; If there isn't one, split at the character limit.
+        if (chunkSize < remainingChars || remainingChars > maxChars) {
+            lastBreak := InStr(chunkText, "`n", false, -1)
+            if lastBreak
+                chunkSize := lastBreak
+        }
 
         chunkText := SubStr(fullText, startPos, chunkSize)
         startPos += chunkSize
@@ -301,8 +261,10 @@ F18::SoundSetVolume(100)
         if (StrLen(chunkText) > 25)
             preview .= "..."
 
-        btn := splitGui.Add("Button", "w300 y+5", "Part " A_Index " (" StrLen(chunkText) " chars): " preview)
-        btn.OnEvent("Click", CopyPart.Bind(chunkText, A_Index))
+        btn := splitGui.Add("Button", "w300 y+5", "Part " partNum " (" StrLen(chunkText) " chars): " preview)
+        btn.OnEvent("Click", CopyPart.Bind(chunkText, partNum))
+
+        partNum += 1
     }
 
     splitGui.Show()
@@ -312,5 +274,5 @@ CopyPart(textToCopy, partNum, *) {
     PlayWinSound("click")
     A_Clipboard := textToCopy
     ToolTip("Copied Part " partNum "!")
-    SetTimer () => ToolTip(), -1500
+    SetTimer(() => ToolTip(), -1500)
 }
