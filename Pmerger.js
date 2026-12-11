@@ -1,15 +1,15 @@
 // ==UserScript==
-// @name         P Merger
+// @name         P Merger & Reader DOM Cleaner
 // @namespace    Violentmonkey Scripts
-// @version      3.13.1
-// @description  Groups adjacent paragraphs for smoother Read Aloud playback with unified reader/text selectors and one control panel
-// @match        *://*.woopread.com/*
+// @version      3.15.0
+// @description  Converts headings to divs, unwraps nested wrappers, removes Woopread play buttons, and merges adjacent paragraphs up to 5 sentences without merging back-to-back quotes or altering text nodes.
+// @match        https://woopread.com/series/*
+// @match        https://dreamy-translations.com/novel/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_addStyle
-// @grant        GM_setClipboard
 // ==/UserScript==
 
 (function () {
@@ -20,13 +20,26 @@
     const SITE_PREFIX = "pMergerSite_";
     const UI_OVERLAY_ID = "pm-overlay";
     const UI_TOAST_ID = "pm-toast";
-    const EXCLUDED_ANCESTOR_SELECTOR = "h1,h2,h3,h4,h5,h6,header,[role='heading'],button";
+    const EXCLUDED_ANCESTOR_SELECTOR = "header,button";
     const PROTECTED_BUTTON_SELECTOR = "button";
     const BLOCK_TAGS = new Set(["P", "DIV", "ARTICLE", "SECTION", "LI", "BLOCKQUOTE"]);
-    const WRAPPER_TAGS = new Set(["DIV", "ARTICLE", "SECTION"]);
-    const ALLOWED_WRAPPER_EXTRAS = new Set(["BUTTON", "SPAN", "SVG"]);
-    const SPEECH_VERB_RE =
-        /\b(?:said|asked|replied|answered|whispered|shouted|yelled|muttered|murmured|exclaimed|cried|sobbed|sighed|groaned|snapped|retorted|remarked|added|continued|interrupted|called|demanded|agreed|argued|admitted|warned)\b/i;
+
+    const CLEANER_CONFIG = {
+        maxWrapperChildElements: 4,
+        contentChildSelector: ":scope > p, :scope > span, :scope > div, :scope > blockquote",
+        excludedWrapperTags: new Set([
+            "BODY",
+            "HTML",
+            "MAIN",
+            "ARTICLE",
+            "SECTION",
+            "HEADER",
+            "FOOTER",
+            "NAV",
+            "ASIDE"
+        ]),
+        blockedDescendantSelector: "input, textarea, select, form, table, video, audio, canvas, svg, pre, code"
+    };
 
     const DEFAULT_CONFIG = {
         reader: "",
@@ -34,10 +47,7 @@
     };
 
     let config = null;
-    let originalRoot = null;
-    let modifiedRoot = null;
     let activeReaderRoot = null;
-    let processedElements = new WeakSet();
     let winningTagCache = new WeakMap();
     let deferredExternalMutations = [];
     let lastUrl = location.href;
@@ -137,7 +147,7 @@
         try {
             return Array.from(root.querySelectorAll(selector));
         } catch (error) {
-            console.warn("[P Merger] Invalid selector:", selector, error);
+            console.warn("[Reader Cleaner] Invalid selector:", selector, error);
             return [];
         }
     }
@@ -184,21 +194,8 @@
         return safeQuery(element, PROTECTED_BUTTON_SELECTOR).some((button) => !isWoopreadPlayButton(button));
     }
 
-    function isItemProtected(item) {
-        if (!item) return false;
-        return containsProtected(item.sibling) || containsProtected(item.textElement);
-    }
-
     function isLeafCandidateBlock(element) {
         return !Array.from(element.children).some((child) => BLOCK_TAGS.has(child.tagName));
-    }
-
-    function isHeadingElement(element) {
-        if (!(element instanceof Element)) return false;
-        if (/^H[1-6]$/.test(element.tagName) || element.getAttribute("role") === "heading") {
-            return true;
-        }
-        return Boolean(element.closest("h1,h2,h3,h4,h5,h6,[role='heading']"));
     }
 
     function isStandaloneSeparatorText(value) {
@@ -217,7 +214,7 @@
     }
 
     function isExcludedContentElement(element) {
-        return isHeadingElement(element) || isStandaloneSeparator(element);
+        return isStandaloneSeparator(element);
     }
 
     function isExcludedElement(element, scopeRoot = null) {
@@ -225,6 +222,214 @@
         if (scopeRoot && !scopeRoot.contains(element)) return true;
         if (isProtected(element)) return true;
         return Boolean(element.closest(EXCLUDED_ANCESTOR_SELECTOR));
+    }
+
+    // --------------------------------------------------
+    // Sequential cleanup & sentence merger
+    // --------------------------------------------------
+
+    function headersToDivs(root = document.body) {
+        if (!root) return 0;
+
+        let converted = 0;
+        const headers = [...root.querySelectorAll("h1, h2, h3, h4, h5, h6")];
+
+        for (const heading of headers) {
+            if (!heading.parentNode || isProtected(heading)) continue;
+
+            const div = document.createElement("div");
+            for (const attr of heading.attributes) {
+                div.setAttribute(attr.name, attr.value);
+            }
+            while (heading.firstChild) {
+                div.appendChild(heading.firstChild);
+            }
+            heading.parentNode.replaceChild(div, heading);
+            converted++;
+        }
+
+        return converted;
+    }
+
+    function isSafeWrapper(el) {
+        if (!el || !el.parentElement || isProtected(el)) return false;
+        if (!["DIV", "SPAN"].includes(el.tagName)) return false;
+        if (CLEANER_CONFIG.excludedWrapperTags.has(el.tagName)) return false;
+        if (el.id) return false;
+
+        const childElements = [...el.children];
+        if (childElements.length === 0 || childElements.length > CLEANER_CONFIG.maxWrapperChildElements) {
+            return false;
+        }
+
+        const hasText = el.textContent && el.textContent.trim().length > 0;
+        if (!hasText) return false;
+
+        if (el.querySelector(CLEANER_CONFIG.blockedDescendantSelector)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    function unwrapGenericWrappers(root = document.body) {
+        if (!root) return 0;
+
+        let unwrapped = 0;
+        const candidates = [...root.querySelectorAll("div, span")].reverse();
+
+        for (const el of candidates) {
+            if (!isSafeWrapper(el)) continue;
+
+            const parent = el.parentNode;
+            if (!parent) continue;
+
+            if (el.classList.length > 0) {
+                el.querySelectorAll(CLEANER_CONFIG.contentChildSelector).forEach((child) => {
+                    if (!child.matches('button, [role="button"]') && !isProtected(child)) {
+                        child.classList.add(...el.classList);
+                    }
+                });
+            }
+
+            while (el.firstChild) {
+                parent.insertBefore(el.firstChild, el);
+            }
+            el.remove();
+            unwrapped++;
+        }
+
+        return unwrapped;
+    }
+
+    function isQuotedDialogueText(value) {
+        const text = normalizeText(value);
+        if (!text) return false;
+
+        if (/^(?:[-–—])\s*["“«「『‘']/.test(text)) {
+            return true;
+        }
+
+        if (/^["“«「『]/.test(text)) {
+            return true;
+        }
+
+        if (/^(?:‘|'(?![a-z]{1,2}\b))/.test(text)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    function countSentences(value) {
+        const text = normalizeText(value);
+        if (!text) return 0;
+
+        const protectedText = text.replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\./gi, (match) =>
+            match.replace(/\./g, "\u0000")
+        );
+
+        const matches = protectedText.match(/[.!?…]+(?:["'”’»」』)\]]+)?(?=\s|$)/g);
+        return Math.max(1, matches?.length || 1);
+    }
+
+    function appendElementContent(targetEl, sourceEl) {
+        const targetEndsSpace = /\s$/.test(targetEl.textContent || "");
+        const sourceStartsSpace = /^\s/.test(sourceEl.textContent || "");
+        if (targetEl.textContent && !targetEndsSpace && sourceEl.textContent && !sourceStartsSpace) {
+            targetEl.appendChild(document.createTextNode(" "));
+        }
+        while (sourceEl.firstChild) {
+            targetEl.appendChild(sourceEl.firstChild);
+        }
+        for (const cls of sourceEl.classList) {
+            targetEl.classList.add(cls);
+        }
+    }
+
+    function mergeParagraphsToMaxSentences(scopeRoot, maxSentences = MAX_SENTENCES) {
+        if (!(scopeRoot instanceof Element) || !scopeRoot.isConnected) return 0;
+
+        const candidates = getEligibleCandidatesInScope(scopeRoot).filter(
+            (el) => el.isConnected && !isProtected(el) && !isExcludedContentElement(el)
+        );
+        if (candidates.length < 2) return 0;
+
+        let merges = 0;
+        let group = [];
+        let groupSentences = 0;
+
+        const flushGroup = () => {
+            if (group.length > 1) {
+                const target = group[0];
+                const parent = target.parentElement;
+                if (parent) {
+                    for (let i = 1; i < group.length; i++) {
+                        const source = group[i];
+                        if (!source.isConnected || source.parentElement !== parent) continue;
+                        if (isProtected(source) || isExcludedContentElement(source)) continue;
+                        appendElementContent(target, source);
+                        source.remove();
+                    }
+                    merges++;
+                }
+            }
+            group = [];
+            groupSentences = 0;
+        };
+
+        for (const el of candidates) {
+            if (!el.isConnected || isProtected(el) || isExcludedContentElement(el)) {
+                flushGroup();
+                continue;
+            }
+
+            const sentences = countSentences(el.textContent);
+            if (sentences > maxSentences) {
+                flushGroup();
+                continue;
+            }
+
+            if (!group.length) {
+                group = [el];
+                groupSentences = sentences;
+                continue;
+            }
+
+            const prev = group[group.length - 1];
+            const adjacent = prev.parentElement === el.parentElement && prev.nextElementSibling === el;
+            const bothQuotedDialogue = isQuotedDialogueText(prev.textContent) && isQuotedDialogueText(el.textContent);
+
+            if (adjacent && !bothQuotedDialogue && groupSentences + sentences <= maxSentences) {
+                group.push(el);
+                groupSentences += sentences;
+            } else {
+                flushGroup();
+                group = [el];
+                groupSentences = sentences;
+            }
+        }
+
+        flushGroup();
+        return merges;
+    }
+
+    function runSequentialCleanup(scopeRoot) {
+        const targetScope = scopeRoot && scopeRoot.isConnected ? scopeRoot : document.body;
+        if (!targetScope) {
+            return { headers: 0, unwrapped: 0, merged: 0 };
+        }
+
+        // Step 1: Convert headings to divs
+        const headers = headersToDivs(targetScope);
+        // Step 2: Unwrap nested wrappers and copy classes to content children
+        const unwrapped = unwrapGenericWrappers(targetScope);
+        // Step 3: Remove Woopread play buttons inside reader
+        removeWoopreadPlayButtonsInRoot(targetScope);
+        // Step 4: Merge adjacent eligible paragraphs up to MAX_SENTENCES (5) without merging back-to-back quotes or altering text nodes
+        const merged = mergeParagraphsToMaxSentences(targetScope, MAX_SENTENCES);
+
+        return { headers, unwrapped, merged };
     }
 
     // --------------------------------------------------
@@ -277,11 +482,8 @@
         if (location.href === lastUrl) return;
         lastUrl = location.href;
         activeReaderRoot = null;
-        processedElements = new WeakSet();
         winningTagCache = new WeakMap();
         deferredExternalMutations = [];
-        originalRoot = null;
-        modifiedRoot = null;
     }
 
     function hookNavigation() {
@@ -476,57 +678,6 @@
         return refreshWinningAutoTag(readerRoot);
     }
 
-    function getSingleParagraphWrapper(element, scopeRoot = null) {
-        if (isExcludedElement(element, scopeRoot) || !WRAPPER_TAGS.has(element.tagName)) return null;
-
-        const paragraphs = Array.from(element.children).filter((child) => child.tagName === "P");
-        if (paragraphs.length !== 1) return null;
-
-        const p = paragraphs[0];
-        if (!meaningful(p) || containsProtected(p) || isExcludedContentElement(p)) return null;
-
-        const hasDisallowedChild = Array.from(element.children).some(
-            (child) => child !== p && !ALLOWED_WRAPPER_EXTRAS.has(child.tagName)
-        );
-        if (hasDisallowedChild) return null;
-
-        return { wrapper: element, paragraph: p };
-    }
-
-    function getWrappedParagraphPair(element, scopeRoot = null) {
-        if (!(element instanceof Element) || !element.isConnected) return null;
-
-        if (element.tagName === "P") {
-            const parent = element.parentElement;
-            if (!parent || parent === scopeRoot || parent === document.body) return null;
-            const wrapped = getSingleParagraphWrapper(parent, scopeRoot);
-            return wrapped && wrapped.paragraph === element ? wrapped : null;
-        }
-
-        return getSingleParagraphWrapper(element, scopeRoot);
-    }
-
-    function toMergeItem(element, scopeRoot = null) {
-        const wrapped = getWrappedParagraphPair(element, scopeRoot);
-        if (wrapped && wrapped.wrapper.parentElement) {
-            return {
-                keyElement: wrapped.wrapper,
-                textElement: wrapped.paragraph,
-                parent: wrapped.wrapper.parentElement,
-                sibling: wrapped.wrapper,
-                isWrapped: true
-            };
-        }
-
-        return {
-            keyElement: element,
-            textElement: element,
-            parent: element.parentElement,
-            sibling: element,
-            isWrapped: false
-        };
-    }
-
     function isEligibleTextElement(element, scopeRoot = null) {
         if (isExcludedElement(element, scopeRoot) || isExcludedContentElement(element)) return false;
         if (!meaningful(element) || containsProtected(element)) return false;
@@ -586,490 +737,8 @@
         return getTextCandidates(scopeRoot).filter((element) => !isExcludedElement(element, scopeRoot));
     }
 
-    function getMergeItemsInContainer(root, { minCount = 1 } = {}) {
-        if (!(root instanceof Element) || !root.isConnected || isProtected(root)) return [];
-        const selector = getTextSelector();
-
-        if (selector) {
-            if (!isValidSelector(selector)) return [];
-            const matched = safeQuery(root, selector);
-            if (!matched.length) return [];
-
-            const selected = matched.filter((element) => isEligibleTextElement(element, root));
-            const filtered = filterNonNestedTextElements(selected, selector);
-            if (filtered.length < minCount) return [];
-            return filtered.map((element) => toMergeItem(element, root));
-        }
-
-        const autoTag = getWinningAutoTag();
-        const candidates = autoTag
-            ? getCandidatesForTag(root, autoTag)
-            : getTextCandidates(root).filter((element) => !isExcludedElement(element, root));
-
-        if (candidates.length < minCount) return [];
-        return candidates.map((element) => toMergeItem(element, root));
-    }
-
-    function getTextElements(root) {
-        if (!getTextSelector()) {
-            const targetRoot = root && root !== document.body && root.isConnected ? root : getReaderRoot();
-            if (targetRoot && targetRoot !== document.body && targetRoot.isConnected) {
-                activeReaderRoot = targetRoot;
-                refreshWinningAutoTag(targetRoot);
-            }
-        }
-        return getMergeItemsInContainer(root, { minCount: 2 });
-    }
-
     // --------------------------------------------------
-    // Classification & sentence counting
-    // --------------------------------------------------
-
-    function isSpeechAttributionClause(clause) {
-        const cleaned = normalizeText(clause);
-        if (!cleaned || !SPEECH_VERB_RE.test(cleaned)) return false;
-        if (
-            /\b(?:then|and|but|so|before|after|while|when|because|turned|walked|left|stood|sat|looked|opened|closed|was|were|is|are)\b/i.test(
-                cleaned
-            )
-        ) {
-            return false;
-        }
-        const words = cleaned
-            .replace(/[.!?…]+$/g, "")
-            .trim()
-            .split(/\s+/)
-            .filter(Boolean);
-        return words.length >= 2 && words.length <= 5;
-    }
-
-    function countSentences(value) {
-        const text = normalizeText(value);
-        if (!text) return 0;
-
-        const adjustedText = text.replace(
-            /([.!?…]+)(["”»」』)\]]+)\s+([^.!?…]+[.!?…]["”»」』)\]]*)(?=\s|$)/g,
-            (fullMatch, _punct, closingQuote, followingClause) =>
-                isSpeechAttributionClause(followingClause) ? ` ${closingQuote} ${followingClause}` : fullMatch
-        );
-
-        const matches = normalizeText(adjustedText).match(/[.!?…]+(?:["'”’»」』)\]]+)?(?=\s|$)/g);
-        return Math.max(1, matches?.length || 1);
-    }
-
-    function isSignOrLabelNarration(fullText, spanText, beforeContext, afterContext) {
-        const cleanedSpan = normalizeText(spanText)
-            .replace(/[.!?…]+$/g, "")
-            .trim();
-        const words = cleanedSpan.split(/\s+/).filter(Boolean);
-        const isShortLabel = (words.length > 0 && words.length <= 3 && !/\s/.test(cleanedSpan)) || words.length <= 2;
-        if (!isShortLabel) return false;
-
-        const combinedContext = `${beforeContext} ${afterContext}`.toLowerCase();
-        if (
-            !/\b(?:sign|label|tag|title|heading|button|banner|inscription|word|words|letter|letters|read|reads|written|said|says)\b/.test(
-                combinedContext
-            )
-        ) {
-            return false;
-        }
-
-        const hasSpeechVerbNearby = SPEECH_VERB_RE.test(beforeContext) || SPEECH_VERB_RE.test(afterContext);
-        const isLabelWithNonSpeechLead =
-            /\b(?:sign|label|tag|title|inscription)\b/.test(combinedContext) &&
-            !/\b(?:said\s+to|whispered|shouted|yelled|asked|replied|muttered|murmured)\b/i.test(fullText);
-
-        return !hasSpeechVerbNearby || isLabelWithNonSpeechLead;
-    }
-
-    function isDialogueSpeechSpan(
-        spanText,
-        beforeContext = "",
-        afterContext = "",
-        fullText = "",
-        isSingleQuote = false
-    ) {
-        const cleaned = normalizeText(spanText);
-        if (!cleaned) return false;
-
-        const beforeTrimmed = String(beforeContext || "").trimEnd();
-        const afterTrimmed = String(afterContext || "").trimStart();
-
-        const precedesVerb =
-            /\b(?:said|asked|replied|answered|whispered|shouted|yelled|muttered|murmured|exclaimed|cried|sobbed|sighed|groaned|snapped|retorted|remarked|added|continued|interrupted|called|demanded|agreed|argued|admitted|warned)\b[\s,.:;!?]*$/i.test(
-                beforeTrimmed
-            );
-        const followsVerb =
-            /^[\s,.:;!?]*\b(?:said|asked|replied|answered|whispered|shouted|yelled|muttered|murmured|exclaimed|cried|sobbed|sighed|groaned|snapped|retorted|remarked|added|continued|interrupted|called|demanded|agreed|argued|admitted|warned)\b/i.test(
-                afterTrimmed
-            );
-
-        if (precedesVerb || followsVerb) return true;
-        if (
-            isSignOrLabelNarration(
-                fullText || `${beforeContext} ${cleaned} ${afterContext}`,
-                cleaned,
-                beforeContext,
-                afterContext
-            )
-        ) {
-            return false;
-        }
-
-        if (isSingleQuote) {
-            return /[.!?…]['’]?$/.test(cleaned) || /[.!?…]/.test(cleaned);
-        }
-        return /[.!?…]["”»」』]?$/.test(cleaned) || /[.!?…]/.test(cleaned);
-    }
-
-    function findSingleQuotedSpans(text, openChar, closeChar) {
-        const spans = [];
-        const len = text.length;
-        let i = 0;
-
-        while (i < len) {
-            if (text[i] !== openChar) {
-                i++;
-                continue;
-            }
-
-            const prevChar = i > 0 ? text[i - 1] : "";
-            const nextChar = i + 1 < len ? text[i + 1] : "";
-            const isOpening =
-                (i === 0 || /[\s([—–“"«「『]/.test(prevChar)) && Boolean(nextChar) && !/\s/.test(nextChar);
-
-            if (!isOpening) {
-                i++;
-                continue;
-            }
-
-            let closeIdx = -1;
-            for (let j = i + 1; j < len; j++) {
-                if (text[j] !== closeChar) continue;
-
-                const beforeClose = j > 0 ? text[j - 1] : "";
-                const afterClose = j + 1 < len ? text[j + 1] : "";
-
-                if (/[A-Za-z0-9]/.test(beforeClose) && /[A-Za-z]/.test(afterClose)) {
-                    continue;
-                }
-
-                if (j + 1 === len || /[\s.,;:!?…)\]]/.test(afterClose) || /^[—–-]$/.test(afterClose)) {
-                    closeIdx = j;
-                    break;
-                }
-            }
-
-            if (closeIdx > i + 1) {
-                spans.push({
-                    start: i,
-                    end: closeIdx + 1,
-                    inner: text.slice(i + 1, closeIdx)
-                });
-                i = closeIdx + 1;
-            } else {
-                i++;
-            }
-        }
-
-        return spans;
-    }
-
-    function getBlockType(text) {
-        const normalized = normalizeText(text);
-        if (!normalized) return "empty";
-
-        if (!isStandaloneSeparatorText(normalized) && /^(?:[-–—])\s*\S/.test(normalized)) {
-            const afterDash = normalized.replace(/^(?:[-–—])\s*/, "");
-            const hasTrailingNarration = /[.!?…](?:["'”’»」』)\]]+)?\s+(?!(?:[-–—])\s*\S)[A-Za-z“"‘']/.test(afterDash);
-            return hasTrailingNarration ? "mixed" : "dialogue";
-        }
-
-        if (/^["“«「『]/.test(normalized)) {
-            const withoutLeadingQuote = normalized.slice(1).trim();
-            const closingIndex = withoutLeadingQuote.search(/["”«»「」『』]/);
-            if (closingIndex === -1 || closingIndex >= withoutLeadingQuote.length - 1) {
-                return "dialogue";
-            }
-            return "mixed";
-        }
-
-        if (/^(?:‘|'(?=[A-Za-z0-9“"«「『!?…]))/.test(normalized)) {
-            const openChar = normalized[0];
-            const closeChar = openChar === "‘" ? "’" : "'";
-            const spans = findSingleQuotedSpans(normalized, openChar, closeChar);
-            if (!spans.length) return "dialogue";
-            return normalized.slice(spans[0].end).trim() ? "mixed" : "dialogue";
-        }
-
-        const doubleOrCjkPairs = [/“([^”\n]+)”/g, /"([^"\n]+)"/g, /«([^»\n]+)»/g, /「([^」\n]+)」/g, /『([^』\n]+)』/g];
-
-        for (const re of doubleOrCjkPairs) {
-            re.lastIndex = 0;
-            let match;
-            while ((match = re.exec(normalized)) !== null) {
-                const beforeContext = normalized.slice(0, match.index);
-                const afterContext = normalized.slice(match.index + match[0].length);
-                if (isDialogueSpeechSpan(match[1], beforeContext, afterContext, normalized, false)) {
-                    return "mixed";
-                }
-            }
-        }
-
-        for (const [openChar, closeChar] of [
-            ["‘", "’"],
-            ["'", "'"]
-        ]) {
-            for (const span of findSingleQuotedSpans(normalized, openChar, closeChar)) {
-                const beforeContext = normalized.slice(0, span.start);
-                const afterContext = normalized.slice(span.end);
-                if (isDialogueSpeechSpan(span.inner, beforeContext, afterContext, normalized, true)) {
-                    return "mixed";
-                }
-            }
-        }
-
-        return "narration";
-    }
-
-    // --------------------------------------------------
-    // Text cleanup & paragraph grouping
-    // --------------------------------------------------
-
-    function mergeClasses(target, source) {
-        for (const name of source.classList) target.classList.add(name);
-    }
-
-    function cleanTextNode(node) {
-        const original = node.nodeValue;
-        const value = original.replace(/\s+([,.;?!])/g, "$1").replace(/ {2,}/g, " ");
-        if (value !== original) node.nodeValue = value;
-    }
-
-    function cleanText(root) {
-        let changed = 0;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode(node) {
-                const parent = node.parentElement;
-                if (!parent || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-                if (isProtected(parent) || isExcludedContentElement(parent)) return NodeFilter.FILTER_REJECT;
-                if (isStandaloneSeparatorText(parent.textContent)) return NodeFilter.FILTER_REJECT;
-                if (["SCRIPT", "STYLE", "TEXTAREA", "INPUT", "CODE", "PRE"].includes(parent.tagName)) {
-                    return NodeFilter.FILTER_REJECT;
-                }
-                return NodeFilter.FILTER_ACCEPT;
-            }
-        });
-
-        while (walker.nextNode()) {
-            const node = walker.currentNode;
-            const before = node.nodeValue;
-            cleanTextNode(node);
-            if (node.nodeValue !== before) changed++;
-        }
-        return changed;
-    }
-
-    function isValidSiblingChain(group) {
-        if (group.length < 2) return false;
-        const parent = group[0].parent;
-        if (!parent) return false;
-
-        for (let i = 0; i < group.length; i++) {
-            const current = group[i];
-            if (!current.sibling?.isConnected || current.sibling.parentElement !== parent) return false;
-            if (!current.textElement?.isConnected) return false;
-            if (isItemProtected(current) || isExcludedContentElement(current.textElement)) return false;
-            if (i > 0 && group[i - 1].sibling.nextElementSibling !== current.sibling) return false;
-        }
-        return true;
-    }
-
-    function appendContentIntoParagraph(targetP, sourceP) {
-        const targetEndsSpace = /\s$/.test(targetP.textContent || "");
-        const sourceStartsSpace = /^\s/.test(sourceP.textContent || "");
-        if (targetP.textContent && !targetEndsSpace && sourceP.textContent && !sourceStartsSpace) {
-            targetP.appendChild(document.createTextNode(" "));
-        }
-        while (sourceP.firstChild) targetP.appendChild(sourceP.firstChild);
-        mergeClasses(targetP, sourceP);
-    }
-
-    function removeEmptyUnprotectedSourceParagraph(sourceItem) {
-        const sourceP = sourceItem?.textElement;
-        if (!(sourceP instanceof Element) || !sourceP.isConnected) return;
-        if (isItemProtected(sourceItem) || containsProtected(sourceP) || containsProtected(sourceItem.sibling)) return;
-        if (normalizeText(sourceP.textContent) !== "" || sourceP.children.length > 0) return;
-        sourceP.remove();
-    }
-
-    function cleanupWoopreadWrapper(wrapper) {
-        if (!(wrapper instanceof Element) || !wrapper.isConnected) return;
-        for (const node of Array.from(wrapper.childNodes)) {
-            if (node.nodeType === Node.TEXT_NODE && !normalizeText(node.nodeValue)) {
-                node.remove();
-            }
-        }
-    }
-
-    function isWoopreadParagraphWrapperForMerge(wrapper, paragraph) {
-        return (
-            isWoopreadDomain() &&
-            wrapper instanceof Element &&
-            wrapper.tagName === "DIV" &&
-            wrapper.classList.contains("group/paragraph") &&
-            paragraph instanceof Element &&
-            paragraph.tagName === "P" &&
-            paragraph.parentElement === wrapper
-        );
-    }
-
-    function unwrapWoopreadTarget(item) {
-        if (!item?.isWrapped) return;
-
-        const wrapper = item.sibling;
-        const paragraph = item.textElement;
-        if (
-            !isWoopreadParagraphWrapperForMerge(wrapper, paragraph) ||
-            !wrapper.isConnected ||
-            !paragraph.isConnected ||
-            !wrapper.parentNode
-        )
-            return;
-
-        cleanupWoopreadWrapper(wrapper);
-
-        if (wrapper.childNodes.length === 1 && wrapper.firstChild === paragraph && !containsProtected(wrapper)) {
-            wrapper.parentNode.replaceChild(paragraph, wrapper);
-        }
-    }
-
-    function consumeMergedSourceItem(targetP, sourceItem) {
-        if (!sourceItem.isWrapped) {
-            const source = sourceItem.sibling;
-            appendContentIntoParagraph(targetP, source);
-            source.remove();
-            return;
-        }
-
-        const isWoopreadSource = isWoopreadParagraphWrapperForMerge(sourceItem.sibling, sourceItem.textElement);
-        if (isWoopreadSource) removeWoopreadPlayButtons(sourceItem.sibling);
-
-        appendContentIntoParagraph(targetP, sourceItem.textElement);
-        removeEmptyUnprotectedSourceParagraph(sourceItem);
-
-        if (isWoopreadSource) cleanupWoopreadWrapper(sourceItem.sibling);
-
-        const pConsumed =
-            !sourceItem.textElement.isConnected ||
-            (normalizeText(sourceItem.textElement.textContent) === "" && sourceItem.textElement.children.length === 0);
-
-        if (
-            pConsumed &&
-            sourceItem.sibling.childNodes.length === 0 &&
-            !containsProtected(sourceItem.sibling) &&
-            !isProtected(sourceItem.sibling)
-        ) {
-            sourceItem.sibling.remove();
-        }
-    }
-
-    function mergeParagraphGroup(group) {
-        if (!isValidSiblingChain(group)) return false;
-
-        const targetItem = group[0];
-        const targetP = targetItem.textElement;
-        const parent = targetItem.parent;
-
-        if (targetItem.isWrapped) removeWoopreadPlayButtons(targetItem.sibling);
-
-        for (let i = 1; i < group.length; i++) {
-            const sourceItem = group[i];
-            if (!sourceItem.sibling?.isConnected || sourceItem.sibling.parentElement !== parent) continue;
-            consumeMergedSourceItem(targetP, sourceItem);
-        }
-
-        unwrapWoopreadTarget(targetItem);
-        return true;
-    }
-
-    function markElementsProcessed(items) {
-        for (const item of items) {
-            if (!item || isItemProtected(item)) continue;
-            const key = item?.keyElement || item;
-            if (key instanceof Element && !isProtected(key)) processedElements.add(key);
-            if (item?.textElement instanceof Element && !isProtected(item.textElement)) {
-                processedElements.add(item.textElement);
-            }
-        }
-    }
-
-    function mergeParagraphs(root, { onlyUnprocessed = false } = {}) {
-        const items = getTextElements(root);
-        if (items.length < 2) return 0;
-
-        let group = [];
-        let sentenceCount = 0;
-        let merges = 0;
-
-        const flush = () => {
-            if (group.length > 1) {
-                const hasUnprocessed =
-                    !onlyUnprocessed ||
-                    group.some(
-                        (item) => !processedElements.has(item.keyElement) || !processedElements.has(item.textElement)
-                    );
-                if (hasUnprocessed && mergeParagraphGroup(group)) {
-                    markElementsProcessed(group);
-                    merges++;
-                }
-            } else if (group.length === 1 && !isItemProtected(group[0])) {
-                markElementsProcessed([group[0]]);
-            }
-            group = [];
-            sentenceCount = 0;
-        };
-
-        for (const item of items) {
-            if (isItemProtected(item) || isExcludedContentElement(item.textElement)) {
-                flush();
-                continue;
-            }
-
-            const text = normalizeText(item.textElement.textContent);
-            const blockType = getBlockType(text);
-            const sentences = countSentences(text);
-
-            if (blockType !== "narration" || sentences > MAX_SENTENCES) {
-                flush();
-                if (!isItemProtected(item)) markElementsProcessed([item]);
-                continue;
-            }
-
-            const previous = group[group.length - 1];
-            if (!group.length) {
-                group = [item];
-                sentenceCount = sentences;
-                continue;
-            }
-
-            const adjacent = previous.parent === item.parent && previous.sibling.nextElementSibling === item.sibling;
-            if (adjacent && sentenceCount + sentences <= MAX_SENTENCES) {
-                group.push(item);
-                sentenceCount += sentences;
-            } else {
-                flush();
-                group = [item];
-                sentenceCount = sentences;
-            }
-        }
-
-        flush();
-        return merges;
-    }
-
-    // --------------------------------------------------
-    // Automatic grouping, manual apply, and undo
+    // Toast & manual cleanup
     // --------------------------------------------------
 
     function showToast(message) {
@@ -1081,32 +750,11 @@
         setTimeout(() => withoutObserver(() => toast.remove()), 2800);
     }
 
-    function captureInitialSnapshot(root) {
-        if (!root || root === document.body) return;
-        if (!originalRoot || modifiedRoot !== root || !modifiedRoot.isConnected) {
-            originalRoot = root.cloneNode(true);
-            modifiedRoot = root;
-        }
-    }
-
-    function runAutomaticGrouping(root, { onlyUnprocessed = true } = {}) {
-        if (!root || root === document.body || !meaningful(root)) return 0;
-        const customTextSel = getTextSelector();
-        if (customTextSel && (!isValidSelector(customTextSel) || !safeQuery(root, customTextSel).length)) {
-            return 0;
-        }
-        captureInitialSnapshot(root);
-        return withoutObserver(() => {
-            removeWoopreadPlayButtonsInRoot(root);
-            return mergeParagraphs(root, { onlyUnprocessed });
-        });
-    }
-
     function applyManualCleanup() {
         config = getActiveConfig();
         const customReaderSel = getReaderSelector();
         if (customReaderSel && !isValidSelector(customReaderSel)) {
-            showToast("P Merger: Configured reader selector is invalid.");
+            showToast("Reader Cleaner: Configured reader selector is invalid.");
             return;
         }
 
@@ -1114,8 +762,8 @@
         if (!root || root === document.body) {
             showToast(
                 customReaderSel
-                    ? "P Merger: Configured reader selector matched no element."
-                    : "P Merger: Could not identify the reader container."
+                    ? "Reader Cleaner: Configured reader selector matched no element."
+                    : "Reader Cleaner: Could not identify the reader container."
             );
             return;
         }
@@ -1124,43 +772,22 @@
 
         const customTextSel = getTextSelector();
         if (customTextSel && !isValidSelector(customTextSel)) {
-            showToast("P Merger: Text selector is invalid.");
+            showToast("Reader Cleaner: Text selector is invalid.");
             return;
         }
         if (customTextSel && !safeQuery(root, customTextSel).length) {
-            showToast("P Merger: Configured text selector matched no elements in reader.");
+            showToast("Reader Cleaner: Configured text selector matched no elements in reader.");
             return;
         }
 
-        captureInitialSnapshot(root);
-
-        let cleaned = 0;
-        let paragraphMerges = 0;
-
+        let stats = null;
         withoutObserver(() => {
-            removeWoopreadPlayButtonsInRoot(root);
-            cleaned = cleanText(root);
-            paragraphMerges = mergeParagraphs(root, { onlyUnprocessed: false });
+            stats = runSequentialCleanup(root);
         });
 
-        showToast(`P Merger: ${cleaned} text edits, ${paragraphMerges} paragraph groups.`);
-    }
-
-    function undoChanges() {
-        if (!originalRoot || !modifiedRoot?.isConnected || !modifiedRoot.parentNode) {
-            showToast("P Merger: Nothing to undo.");
-            return;
-        }
-
-        const restored = originalRoot.cloneNode(true);
-        markElementsProcessed([restored, ...safeQuery(restored, "*")]);
-        withoutObserver(() => {
-            modifiedRoot.parentNode.replaceChild(restored, modifiedRoot);
-        });
-        modifiedRoot = restored;
-        originalRoot = null;
-
-        showToast("P Merger: Restored reader to initial state.");
+        showToast(
+            `Reader Cleaner: ${stats.headers} headers->div, ${stats.unwrapped} unwrapped, ${stats.merged} merged.`
+        );
     }
 
     // --------------------------------------------------
@@ -1186,14 +813,14 @@
     function openUnifiedPanel() {
         if (document.getElementById(UI_OVERLAY_ID)) return;
 
-        let workingConfig = getActiveConfig();
+        const workingConfig = getActiveConfig();
         const autoDetected = detectSiteConfig();
 
         const overlay = document.createElement("div");
         overlay.id = UI_OVERLAY_ID;
         overlay.innerHTML = `
             <div id="pm-panel">
-                <h2>P Merger</h2>
+                <h2>Reader DOM Cleaner</h2>
                 <div id="pm-site"></div>
                 <label>Reader selector (shared)<input id="pm-reader" placeholder="Automatic detection"></label>
                 <div class="pm-detected" id="pm-detected-reader"></div>
@@ -1201,7 +828,6 @@
                 <div class="pm-detected" id="pm-detected-text"></div>
                 <div class="pm-buttons">
                     <button id="pm-detect" type="button">Detect</button>
-                    <button id="pm-undo" type="button">Undo</button>
                     <button class="accent" id="pm-apply" type="button">Apply</button>
                     <button id="pm-cancel" type="button">Cancel</button>
                     <button class="primary" id="pm-save" type="button">Save</button>
@@ -1242,7 +868,7 @@
         function validateFormSelectors(values) {
             for (const key of ["reader", "text"]) {
                 if (!isValidSelector(values[key])) {
-                    showToast(`P Merger: Invalid CSS selector in ${key}.`);
+                    showToast(`Reader Cleaner: Invalid CSS selector in ${key}.`);
                     return false;
                 }
             }
@@ -1274,12 +900,7 @@
             overlay.querySelector("#pm-detected-text").textContent =
                 `Auto-detected text: ${detected.text || "none (candidate scan)"}`;
             fillFields(workingConfig);
-            showToast("P Merger: Detected reader and text selectors.");
-        });
-
-        overlay.querySelector("#pm-undo").addEventListener("click", () => {
-            closePanel();
-            undoChanges();
+            showToast("Reader Cleaner: Detected reader and text selectors.");
         });
 
         overlay.querySelector("#pm-apply").addEventListener("click", () => {
@@ -1309,10 +930,9 @@
             if (selectorsChanged) {
                 activeReaderRoot = null;
                 winningTagCache = new WeakMap();
-                processedElements = new WeakSet();
                 schedulePass(100);
             }
-            showToast("P Merger: Settings saved.");
+            showToast("Reader Cleaner: Settings saved.");
         });
     }
 
@@ -1320,165 +940,33 @@
     // Dynamic updates & runner
     // --------------------------------------------------
 
-    function findNearestEnclosingEligibleTextElement(startElement) {
-        let current = startElement;
-        while (current && current !== document.documentElement) {
-            if (isProtected(current)) return null;
-            if (isEligibleTextElement(current)) return current;
-            current = current.parentElement;
-        }
-        return null;
-    }
-
-    function resolveCandidateFromElement(element) {
-        if (!(element instanceof Element) || isProtected(element)) return null;
-        if (isEligibleTextElement(element)) return element;
-
-        const wrapped = getSingleParagraphWrapper(element);
-        if (wrapped) return wrapped.paragraph;
-
-        return findNearestEnclosingEligibleTextElement(element.parentElement);
-    }
-
-    function resolveAnchorMergeItem(anchorElement) {
-        if (!(anchorElement instanceof Element) || isProtected(anchorElement)) return null;
-
-        const candidate = resolveCandidateFromElement(anchorElement);
-        if (candidate) {
-            const mapped = toMergeItem(candidate);
-            const sharedParent = mapped.parent || mapped.sibling?.parentElement;
-            if (
-                sharedParent instanceof Element &&
-                sharedParent !== document.documentElement &&
-                !isProtected(sharedParent)
-            ) {
-                return { item: mapped, sharedParent };
-            }
-        }
-
-        const sharedParent = anchorElement.parentElement;
-        if (
-            !(sharedParent instanceof Element) ||
-            sharedParent === document.documentElement ||
-            isProtected(sharedParent)
-        ) {
-            return null;
-        }
-
-        const items = getMergeItemsInContainer(sharedParent, { minCount: 1 });
-        const matches = items.filter(
-            (item) =>
-                item.keyElement === anchorElement ||
-                item.textElement === anchorElement ||
-                item.sibling === anchorElement
-        );
-        return matches.length === 1 ? { item: matches[0], sharedParent } : null;
-    }
-
-    function reconsiderNeighboringMergeItems(anchorElement) {
-        const resolved = resolveAnchorMergeItem(anchorElement);
-        if (!resolved) return;
-
-        const { item: resolvedItem, sharedParent } = resolved;
-        const items = getMergeItemsInContainer(sharedParent, { minCount: 1 });
-        if (!items.length) return;
-
-        const matches = [];
-        for (let i = 0; i < items.length; i++) {
-            const candidate = items[i];
-            if (
-                candidate.keyElement === resolvedItem.keyElement ||
-                candidate.textElement === resolvedItem.textElement ||
-                candidate.sibling === resolvedItem.sibling ||
-                candidate.keyElement === anchorElement ||
-                candidate.textElement === anchorElement ||
-                candidate.sibling === anchorElement
-            ) {
-                matches.push(i);
-            }
-        }
-
-        if (matches.length !== 1) return;
-        const idx = matches[0];
-        for (const neighborIdx of [idx - 1, idx + 1]) {
-            const neighbor = items[neighborIdx];
-            if (!neighbor || isItemProtected(neighbor)) continue;
-            for (const el of [neighbor.keyElement, neighbor.textElement, neighbor.sibling]) {
-                if (el instanceof Element) processedElements.delete(el);
-            }
-        }
-    }
-
-    function reconsiderAffectedElement(target) {
-        const element = target instanceof Element ? target : target?.parentElement;
-        if (!element || isProtected(element)) return;
-
-        let clearedAny = false;
-        let anchorForNeighbors = null;
-
-        if (isEligibleTextElement(element)) {
-            processedElements.delete(element);
-            anchorForNeighbors = element;
-            clearedAny = true;
-        }
-
-        const wrapped = getSingleParagraphWrapper(element);
-        if (wrapped) {
-            processedElements.delete(wrapped.wrapper);
-            processedElements.delete(wrapped.paragraph);
-            anchorForNeighbors = wrapped.wrapper;
-            clearedAny = true;
-        }
-
-        const enclosing = findNearestEnclosingEligibleTextElement(element.parentElement);
-        if (enclosing) {
-            processedElements.delete(enclosing);
-            if (!anchorForNeighbors) anchorForNeighbors = enclosing;
-            clearedAny = true;
-        }
-
-        if (anchorForNeighbors) {
-            reconsiderNeighboringMergeItems(anchorForNeighbors);
-        }
-
-        if (!clearedAny) {
-            for (const desc of getEligibleCandidatesInScope(element)) {
-                processedElements.delete(desc);
-            }
-        }
-    }
-
     function isRelevantMutation(mutation) {
         if (mutation.type === "characterData") {
             const parent = mutation.target?.parentElement;
-            if (!parent || isProtected(parent)) return false;
-            reconsiderAffectedElement(parent);
-            return true;
+            return Boolean(parent && !isProtected(parent) && isEligibleTextElement(parent));
         }
 
         if (mutation.type === "childList") {
-            let relevant = false;
             for (const node of mutation.addedNodes) {
                 if (node instanceof Element && !isProtected(node)) {
-                    reconsiderAffectedElement(node);
-                    for (const desc of getEligibleCandidatesInScope(node)) {
-                        processedElements.delete(desc);
+                    if (
+                        isEligibleTextElement(node) ||
+                        getEligibleCandidatesInScope(node).length > 0 ||
+                        node.querySelector("h1, h2, h3, h4, h5, h6, div, span")
+                    ) {
+                        return true;
                     }
-                    relevant = true;
                 } else if (
                     node?.nodeType === Node.TEXT_NODE &&
                     node.parentElement &&
                     !isProtected(node.parentElement)
                 ) {
-                    reconsiderAffectedElement(node.parentElement);
-                    relevant = true;
+                    if (isEligibleTextElement(node.parentElement)) return true;
                 }
             }
             if (mutation.removedNodes.length && mutation.target instanceof Element && !isProtected(mutation.target)) {
-                reconsiderAffectedElement(mutation.target);
-                relevant = true;
+                return true;
             }
-            return relevant;
         }
 
         return false;
@@ -1495,11 +983,13 @@
 
             const root = findReader();
             activeReaderRoot = root && root !== document.body ? root : null;
-            if (root && root !== document.body) {
-                runAutomaticGrouping(root, { onlyUnprocessed: true });
-            }
+            const targetScope = root && root !== document.body && meaningful(root) ? root : document.body;
+
+            withoutObserver(() => {
+                runSequentialCleanup(targetScope);
+            });
         } catch (error) {
-            console.error("[P Merger] Automatic pass failed:", error);
+            console.error("[Reader Cleaner] Automatic pass failed:", error);
         } finally {
             running = false;
             flushDeferredExternalMutations();
@@ -1523,7 +1013,7 @@
         observer.observe(target, { childList: true, characterData: true, subtree: true });
     }
 
-    GM_registerMenuCommand("⚙ P Merger", openUnifiedPanel);
+    GM_registerMenuCommand("⚙ Reader DOM Cleaner", openUnifiedPanel);
     hookNavigation();
     startObserver();
 

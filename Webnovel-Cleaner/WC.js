@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.5
+// @version      1.1.6
 // @description  Proper-noun discovery, candidate counting, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -116,7 +116,6 @@
         foxReplaceFilePicker: null,
         expandedCandidateIdentities: new Set(),
         selectedCandidateIdentity: null,
-        dragController: null,
         renderVersion: 0,
         scanDiagnostics: {
             textRuns: 0,
@@ -135,6 +134,7 @@
     // ---------------------------------------------------------------------
     // Storage and persistent settings
     // ---------------------------------------------------------------------
+
     function parseStoredValue(raw) {
         if (typeof raw === "string") {
             try {
@@ -143,6 +143,7 @@
                 return null;
             }
         }
+
         return raw && typeof raw === "object" ? raw : null;
     }
 
@@ -150,11 +151,15 @@
         try {
             if (typeof GM_getValue === "function") {
                 const value = GM_getValue(key, null);
-                if (value !== null && value !== undefined) return parseStoredValue(value);
+
+                if (value !== null && value !== undefined) {
+                    return parseStoredValue(value);
+                }
             }
         } catch (error) {
             console.warn(`[WNC] Could not read ${key} from userscript storage:`, error);
         }
+
         try {
             return parseStoredValue(localStorage.getItem(key));
         } catch {
@@ -162,45 +167,18 @@
         }
     }
 
+    function isSettingsObject(value) {
+        return value && typeof value === "object" && !Array.isArray(value);
+    }
+
     function loadSettings() {
         const legacy = readStoredValue(STORE_KEY) || {};
         const modern = readStoredValue(MODERN_STORE_KEY) || {};
-        const modernPosition = modern.panelPos && typeof modern.panelPos === "object" ? modern.panelPos : {};
 
-        const panelSize = modern.panelSize && typeof modern.panelSize === "object" ? modern.panelSize : {};
-
-        const modernRightPanelWidth =
-            Number.isFinite(panelSize.width) && panelSize.width >= 560 ? panelSize.width : 560;
-
-        const modernRightX =
-            Number.isFinite(modernPosition.right) && typeof window !== "undefined" && Number.isFinite(window.innerWidth)
-                ? Math.max(0, window.innerWidth - modernPosition.right - modernRightPanelWidth)
-                : null;
-
-        const edits = {
-            ...(legacy.edits && typeof legacy.edits === "object" && !Array.isArray(legacy.edits) ? legacy.edits : {}),
-            ...(modern.edits && typeof modern.edits === "object" && !Array.isArray(modern.edits) ? modern.edits : {})
-        };
+        const legacyEdits = isSettingsObject(legacy.edits) ? legacy.edits : {};
+        const modernEdits = isSettingsObject(modern.edits) ? modern.edits : {};
 
         return {
-            x: Number.isFinite(modern.x)
-                ? modern.x
-                : Number.isFinite(modernPosition.left)
-                  ? modernPosition.left
-                  : Number.isFinite(modernRightX)
-                    ? modernRightX
-                    : Number.isFinite(legacy.x)
-                      ? legacy.x
-                      : 20,
-
-            y: Number.isFinite(modern.y)
-                ? modern.y
-                : Number.isFinite(modernPosition.top)
-                  ? modernPosition.top
-                  : Number.isFinite(legacy.y)
-                    ? legacy.y
-                    : 20,
-
             template: TEMPLATES.includes(modern.activeTemplate)
                 ? modern.activeTemplate
                 : TEMPLATES.includes(legacy.template)
@@ -209,11 +187,10 @@
 
             minimized: Boolean(modern.minimized),
             discoverySortActive: modern.discoverySortActive !== false,
-            edits,
 
-            panelSize: {
-                width: Number.isFinite(panelSize.width) && panelSize.width >= 560 ? panelSize.width : null,
-                height: Number.isFinite(panelSize.height) && panelSize.height >= 300 ? panelSize.height : null
+            edits: {
+                ...legacyEdits,
+                ...modernEdits
             }
         };
     }
@@ -225,155 +202,170 @@
             activeTemplate: settings.template,
             minimized: Boolean(settings.minimized),
             discoverySortActive: settings.discoverySortActive !== false,
-            edits: { ...(settings.edits || {}) },
-            panelPos: { top: settings.y, left: settings.x, right: null },
-            panelSize: { ...(settings.panelSize || {}) }
+            edits: { ...(settings.edits || {}) }
         };
 
         const legacy = {
-            x: settings.x,
-            y: settings.y,
             template: settings.template,
             edits: { ...(settings.edits || {}) }
         };
 
-        try {
-            if (typeof GM_setValue === "function") {
-                for (const [key, value] of [
-                    [MODERN_STORE_KEY, JSON.stringify(modern)],
-                    [STORE_KEY, legacy]
-                ]) {
-                    try {
-                        Promise.resolve(GM_setValue(key, value)).catch((error) =>
-                            console.warn(`[WNC] Settings save failed for ${key}:`, error)
-                        );
-                    } catch (error) {
+        const writes = [
+            [MODERN_STORE_KEY, JSON.stringify(modern)],
+            [STORE_KEY, legacy]
+        ];
+
+        if (typeof GM_setValue === "function") {
+            for (const [key, value] of writes) {
+                try {
+                    Promise.resolve(GM_setValue(key, value)).catch((error) => {
                         console.warn(`[WNC] Settings save failed for ${key}:`, error);
-                    }
+                    });
+                } catch (error) {
+                    console.warn(`[WNC] Settings save failed for ${key}:`, error);
                 }
-            } else {
-                localStorage.setItem(MODERN_STORE_KEY, JSON.stringify(modern));
-                localStorage.setItem(STORE_KEY, JSON.stringify(legacy));
+            }
+
+            return;
+        }
+
+        try {
+            for (const [key, value] of writes) {
+                localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
             }
         } catch (error) {
             console.warn("[WNC] Settings save failed:", error);
         }
     }
 
+    // ---------------------------------------------------------------------
+    // FoxReplace database normalization
+    // ---------------------------------------------------------------------
+
     function createEmptyFoxReplaceDatabase() {
-        return { version: 1, groups: [], importedAt: null };
+        return {
+            version: 1,
+            groups: [],
+            importedAt: null
+        };
+    }
+
+    function normalizeFoxReplaceRule(rule, groupIndex, ruleIndex, options) {
+        if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+            if (options.strictRegex === true) {
+                throw new Error(`Invalid FoxReplace rule in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
+            }
+
+            return null;
+        }
+
+        const input = [rule.input, rule.find, rule.search].find((value) => typeof value === "string" && value.trim());
+
+        if (typeof input !== "string") {
+            if (options.strictRegex === true) {
+                throw new Error(`Missing rule input in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
+            }
+
+            return null;
+        }
+
+        const output =
+            typeof rule.output === "string" ? rule.output : typeof rule.replace === "string" ? rule.replace : "";
+
+        const rawType = String(rule.inputType ?? rule.type ?? "").toLowerCase();
+        const inputType =
+            ["regexp", "regex"].includes(rawType) || rule.regex === true || rule.isRegex === true
+                ? "regexp"
+                : ["wholewords", "wholeword", "word"].includes(rawType) || rule.wholeWords === true
+                  ? "wholewords"
+                  : "text";
+
+        const normalizedRule = {
+            ...rule,
+            input,
+            output,
+            inputType,
+            enabled: rule.enabled !== false,
+            caseSensitive: Boolean(rule.caseSensitive)
+        };
+
+        if (options.strictRegex === true && normalizedRule.enabled && inputType === "regexp") {
+            try {
+                compileFoxReplaceRule(normalizedRule);
+            } catch (error) {
+                throw new Error(`Invalid regular expression in group ${groupIndex + 1}: ${error.message}`);
+            }
+        }
+
+        return normalizedRule;
+    }
+
+    function normalizeFoxReplaceGroup(rawGroup, groupIndex, options) {
+        if (!rawGroup || typeof rawGroup !== "object" || Array.isArray(rawGroup)) {
+            throw new Error(`Invalid FoxReplace group at index ${groupIndex}.`);
+        }
+
+        const rawRules =
+            (Array.isArray(rawGroup.substitutions) && rawGroup.substitutions.length
+                ? rawGroup.substitutions
+                : Array.isArray(rawGroup.rules)
+                  ? rawGroup.rules
+                  : Array.isArray(rawGroup.substitutions)
+                    ? rawGroup.substitutions
+                    : []) || [];
+
+        const substitutions = rawRules
+            .map((rule, ruleIndex) => normalizeFoxReplaceRule(rule, groupIndex, ruleIndex, options))
+            .filter(Boolean);
+
+        const rawURLs =
+            Array.isArray(rawGroup.urls) && rawGroup.urls.length
+                ? rawGroup.urls
+                : Array.isArray(rawGroup.sites)
+                  ? rawGroup.sites
+                  : typeof rawGroup.url === "string"
+                    ? [rawGroup.url]
+                    : Array.isArray(rawGroup.urls)
+                      ? rawGroup.urls
+                      : [];
+        const urls = rawURLs.map((url) => String(url || "").trim()).filter(Boolean);
+
+        return {
+            ...rawGroup,
+
+            name:
+                typeof rawGroup.name === "string" && rawGroup.name
+                    ? rawGroup.name
+                    : typeof rawGroup.title === "string" && rawGroup.title
+                      ? rawGroup.title
+                      : `Group ${groupIndex + 1}`,
+
+            enabled: rawGroup.enabled !== false,
+            urls,
+            substitutions
+        };
     }
 
     function validateFoxReplaceJSON(data, options = {}) {
         const source = Array.isArray(data) ? { groups: data } : data;
+
         if (!source || typeof source !== "object" || Array.isArray(source)) {
             throw new Error("Invalid FoxReplace JSON root. Expected an object containing groups.");
         }
-        const rawGroups =
-            Array.isArray(source.groups) && source.groups.length
-                ? source.groups
-                : Array.isArray(source.substitutionGroups) && source.substitutionGroups.length
-                  ? source.substitutionGroups
-                  : Array.isArray(source.data) && source.data.length
-                    ? source.data
-                    : Array.isArray(source.groups)
-                      ? source.groups
-                      : Array.isArray(source.substitutionGroups)
-                        ? source.substitutionGroups
-                        : Array.isArray(source.data)
-                          ? source.data
-                          : null;
-        if (!rawGroups) throw new Error("Missing groups array in FoxReplace JSON.");
 
-        const groups = rawGroups.map((rawGroup, groupIndex) => {
-            if (!rawGroup || typeof rawGroup !== "object" || Array.isArray(rawGroup)) {
-                throw new Error(`Invalid FoxReplace group at index ${groupIndex}.`);
-            }
-            const rawRules =
-                Array.isArray(rawGroup.substitutions) && rawGroup.substitutions.length
-                    ? rawGroup.substitutions
-                    : Array.isArray(rawGroup.rules)
-                      ? rawGroup.rules
-                      : Array.isArray(rawGroup.substitutions)
-                        ? rawGroup.substitutions
-                        : [];
-            if (options.strictRegex === true) {
-                rawRules.forEach((rule, ruleIndex) => {
-                    if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
-                        throw new Error(`Invalid FoxReplace rule in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
-                    }
-                    const input = [rule.input, rule.find, rule.search].find(
-                        (value) => typeof value === "string" && value.trim()
-                    );
-                    if (typeof input !== "string") {
-                        throw new Error(`Missing rule input in group ${groupIndex + 1}, rule ${ruleIndex + 1}.`);
-                    }
-                });
-            }
-            const substitutions = rawRules
-                .filter((rule) => rule && typeof rule === "object" && !Array.isArray(rule))
-                .map((rule) => {
-                    const inputValue = [rule.input, rule.find, rule.search].find(
-                        (value) => typeof value === "string" && value.trim()
-                    );
-                    if (typeof inputValue !== "string") return null;
-                    const outputValue =
-                        typeof rule.output === "string"
-                            ? rule.output
-                            : typeof rule.replace === "string"
-                              ? rule.replace
-                              : "";
-                    const rawType = String(rule.inputType ?? rule.type ?? "").toLowerCase();
-                    let inputType = "text";
-                    if (["regexp", "regex"].includes(rawType) || rule.regex === true || rule.isRegex === true) {
-                        inputType = "regexp";
-                    } else if (["wholewords", "wholeword", "word"].includes(rawType) || rule.wholeWords === true) {
-                        inputType = "wholewords";
-                    } else if (["text", "plain", "string"].includes(rawType)) {
-                        inputType = "text";
-                    }
-                    const normalizedRule = {
-                        ...rule,
-                        input: inputValue,
-                        output: outputValue,
-                        inputType,
-                        enabled: rule.enabled !== false,
-                        caseSensitive: Boolean(rule.caseSensitive)
-                    };
-                    if (options.strictRegex === true && normalizedRule.enabled && inputType === "regexp") {
-                        try {
-                            compileFoxReplaceRule(normalizedRule);
-                        } catch (error) {
-                            throw new Error(`Invalid regular expression in group ${groupIndex + 1}: ${error.message}`);
-                        }
-                    }
-                    return normalizedRule;
-                })
-                .filter(Boolean);
-            const rawUrls =
-                Array.isArray(rawGroup.urls) && rawGroup.urls.length
-                    ? rawGroup.urls
-                    : Array.isArray(rawGroup.sites)
-                      ? rawGroup.sites
-                      : typeof rawGroup.url === "string"
-                        ? [rawGroup.url]
-                        : Array.isArray(rawGroup.urls)
-                          ? rawGroup.urls
-                          : [];
-            const urls = rawUrls.map((url) => String(url || "").trim()).filter(Boolean);
-            return {
-                ...rawGroup,
-                name:
-                    typeof rawGroup.name === "string" && rawGroup.name
-                        ? rawGroup.name
-                        : typeof rawGroup.title === "string" && rawGroup.title
-                          ? rawGroup.title
-                          : `Group ${groupIndex + 1}`,
-                enabled: rawGroup.enabled !== false,
-                urls,
-                substitutions
-            };
-        });
+        const rawGroups =
+            [source.groups, source.substitutionGroups, source.data].find(
+                (value) => Array.isArray(value) && value.length
+            ) ||
+            [source.groups, source.substitutionGroups, source.data].find(Array.isArray) ||
+            null;
+
+        if (!rawGroups) {
+            throw new Error("Missing groups array in FoxReplace JSON.");
+        }
+
+        const groups = rawGroups.map((group, index) => normalizeFoxReplaceGroup(group, index, options));
+
         return {
             ...source,
             version: Number.isFinite(Number(source.version)) ? Number(source.version) : 1,
@@ -387,42 +379,69 @@
         return (database?.groups || []).reduce((total, group) => total + (group.substitutions?.length || 0), 0);
     }
 
-    function mergeFoxReplaceDatabases(first, second) {
-        const mergedGroups = [
-            ...(first?.groups || []).map((group) => ({ ...group, substitutions: [...(group.substitutions || [])] }))
-        ];
-        for (const group of second?.groups || []) {
-            const signature = `${String(group.id ?? group.uuid ?? "").toLowerCase()}|${String(group.name || "").toLowerCase()}|${(
-                group.urls || []
-            )
-                .map((url) => String(url).toLowerCase())
-                .sort()
-                .join(";")}`;
-            const existing = mergedGroups.find((candidate) => {
-                const candidateSignature = `${String(candidate.id ?? candidate.uuid ?? "").toLowerCase()}|${String(candidate.name || "").toLowerCase()}|${(
-                    candidate.urls || []
-                )
-                    .map((url) => String(url).toLowerCase())
-                    .sort()
-                    .join(";")}`;
-                return candidateSignature === signature;
-            });
-            if (!existing) {
-                mergedGroups.push({ ...group, substitutions: [...(group.substitutions || [])] });
-                continue;
-            }
-            for (const [key, value] of Object.entries(group)) {
-                if (existing[key] === undefined) existing[key] = value;
-            }
-            const ruleSignatures = new Set(existing.substitutions.map((rule) => JSON.stringify(rule)));
-            for (const rule of group.substitutions || []) {
-                const ruleSignature = JSON.stringify(rule);
-                if (!ruleSignatures.has(ruleSignature)) {
-                    existing.substitutions.push(rule);
-                    ruleSignatures.add(ruleSignature);
-                }
+    // ---------------------------------------------------------------------
+    // FoxReplace database merging
+    // ---------------------------------------------------------------------
+
+    function getFoxReplaceGroupSignature(group) {
+        const id = String(group.id ?? group.uuid ?? "").toLowerCase();
+        const name = String(group.name || "").toLowerCase();
+
+        const urls = (group.urls || [])
+            .map((url) => String(url).toLowerCase())
+            .sort()
+            .join(";");
+
+        return `${id}|${name}|${urls}`;
+    }
+
+    function cloneFoxReplaceGroup(group) {
+        return {
+            ...group,
+            substitutions: [...(group.substitutions || [])]
+        };
+    }
+
+    function mergeFoxReplaceGroup(existing, incoming) {
+        for (const [key, value] of Object.entries(incoming)) {
+            if (existing[key] === undefined) {
+                existing[key] = value;
             }
         }
+
+        const ruleSignatures = new Set(existing.substitutions.map((rule) => JSON.stringify(rule)));
+
+        for (const rule of incoming.substitutions || []) {
+            const signature = JSON.stringify(rule);
+
+            if (ruleSignatures.has(signature)) continue;
+
+            existing.substitutions.push(rule);
+            ruleSignatures.add(signature);
+        }
+    }
+
+    function mergeFoxReplaceDatabases(first, second) {
+        const mergedGroups = (first?.groups || []).map(cloneFoxReplaceGroup);
+
+        const groupsBySignature = new Map(mergedGroups.map((group) => [getFoxReplaceGroupSignature(group), group]));
+
+        for (const group of second?.groups || []) {
+            const signature = getFoxReplaceGroupSignature(group);
+            const existing = groupsBySignature.get(signature);
+
+            if (!existing) {
+                const clone = cloneFoxReplaceGroup(group);
+
+                mergedGroups.push(clone);
+                groupsBySignature.set(signature, clone);
+
+                continue;
+            }
+
+            mergeFoxReplaceGroup(existing, group);
+        }
+
         return {
             version: 1,
             importedAt: first?.importedAt || second?.importedAt || null,
@@ -431,39 +450,66 @@
         };
     }
 
+    // ---------------------------------------------------------------------
+    // FoxReplace database loading and migration
+    // ---------------------------------------------------------------------
+
     function loadFoxReplaceDatabase() {
         const legacyRaw = readStoredValue(FOXREPLACE_STORE_KEY);
         const modernRaw = readStoredValue(MODERN_FOXREPLACE_STORE_KEY);
+
         let legacy = null;
         let modern = null;
+
         try {
-            if (legacyRaw) legacy = validateFoxReplaceJSON(legacyRaw);
+            if (legacyRaw) {
+                legacy = validateFoxReplaceJSON(legacyRaw);
+            }
         } catch (error) {
             console.warn("[WNC] Legacy FoxReplace data could not be normalized:", error);
         }
+
         try {
-            if (modernRaw) modern = validateFoxReplaceJSON(modernRaw);
+            if (modernRaw) {
+                modern = validateFoxReplaceJSON(modernRaw);
+            }
         } catch (error) {
             console.warn("[WNC] Newer FoxReplace data could not be normalized:", error);
         }
-        if (!legacy && !modern) return createEmptyFoxReplaceDatabase();
+
+        if (!legacy && !modern) {
+            return createEmptyFoxReplaceDatabase();
+        }
+
         if (!legacy) return modern;
         if (!modern) return legacy;
+
         const legacyTime = Date.parse(legacy.importedAt || "") || 0;
         const modernTime = Date.parse(modern.importedAt || "") || 0;
-        // A database saved by this version carries an explicit replace marker. It prevents
-        // an older, partially updated storage key from resurrecting rules after an import.
+
+        // Explicit replacement markers prevent old data from being resurrected.
         if (legacy.importMode === "replace" || modern.importMode === "replace") {
-            if (legacyTime !== modernTime) return legacyTime > modernTime ? legacy : modern;
+            if (legacyTime !== modernTime) {
+                return legacyTime > modernTime ? legacy : modern;
+            }
+
             return legacy.importMode === "replace" ? legacy : modern;
         }
-        // During first migration, merge copies if only one has a timestamp but neither
-        // carries the explicit replacement marker. If both are timestamped, newest wins.
-        if (legacyTime && modernTime && legacyTime !== modernTime) return legacyTime > modernTime ? legacy : modern;
+
+        // Migration: the newer timestamp wins when both copies are timestamped.
+        if (legacyTime && modernTime && legacyTime !== modernTime) {
+            return legacyTime > modernTime ? legacy : modern;
+        }
+
         if (!legacy.groups.length) return modern;
         if (!modern.groups.length) return legacy;
+
         return mergeFoxReplaceDatabases(legacy, modern);
     }
+
+    // ---------------------------------------------------------------------
+    // FoxReplace database saving
+    // ---------------------------------------------------------------------
 
     async function saveFoxReplaceDatabase(database) {
         const normalized = validateFoxReplaceJSON(
@@ -474,9 +520,10 @@
             },
             { strictRegex: true }
         );
+
         const serialized = JSON.stringify(normalized);
+
         if (typeof GM_setValue === "function") {
-            // Both keys are updated so an older installation cannot resurrect an imported-away database.
             const write = (key, value) => {
                 try {
                     return Promise.resolve(GM_setValue(key, value));
@@ -484,64 +531,92 @@
                     return Promise.reject(error);
                 }
             };
+
             const results = await Promise.allSettled([
                 write(MODERN_FOXREPLACE_STORE_KEY, serialized),
                 write(FOXREPLACE_STORE_KEY, normalized)
             ]);
+
             const successes = results.filter((result) => result.status === "fulfilled").length;
-            if (!successes) throw new Error("Could not save the imported FoxReplace database to userscript storage.");
-            if (successes !== results.length)
+
+            if (!successes) {
+                throw new Error("Could not save the imported FoxReplace database to userscript storage.");
+            }
+
+            if (successes !== results.length) {
                 console.warn(
                     "[WNC] FoxReplace import saved to only one storage key; the newer timestamp will prevent the older copy from replacing it."
                 );
+            }
         } else {
             const results = [];
-            for (const [key, value] of [
-                [MODERN_FOXREPLACE_STORE_KEY, serialized],
-                [FOXREPLACE_STORE_KEY, serialized]
-            ]) {
+
+            for (const key of [MODERN_FOXREPLACE_STORE_KEY, FOXREPLACE_STORE_KEY]) {
                 try {
-                    localStorage.setItem(key, value);
+                    localStorage.setItem(key, serialized);
                     results.push(true);
                 } catch (error) {
                     results.push(false);
                     console.warn(`[WNC] Could not save ${key}:`, error);
                 }
             }
-            if (!results.some(Boolean)) throw new Error("Could not save the imported FoxReplace database.");
+
+            if (!results.some(Boolean)) {
+                throw new Error("Could not save the imported FoxReplace database.");
+            }
         }
+
         state.foxReplaceDatabase = normalized;
+
         return normalized;
+    }
+
+    // ---------------------------------------------------------------------
+    // FoxReplace JSON import
+    // ---------------------------------------------------------------------
+
+    function cleanupFoxReplaceFilePicker(picker) {
+        try {
+            picker.remove();
+        } catch {}
+
+        if (state.foxReplaceFilePicker === picker) {
+            state.foxReplaceFilePicker = null;
+        }
     }
 
     function importFoxReplaceJSON() {
         if (state.foxReplaceFilePicker) {
-            try {
-                state.foxReplaceFilePicker.remove();
-            } catch {}
-            state.foxReplaceFilePicker = null;
+            cleanupFoxReplaceFilePicker(state.foxReplaceFilePicker);
         }
+
         const picker = document.createElement("input");
+
         picker.type = "file";
         picker.accept = ".json,application/json";
         picker.style.display = "none";
+
         state.foxReplaceFilePicker = picker;
         document.body.appendChild(picker);
-        const cleanup = () => {
-            try {
-                picker.remove();
-            } catch {}
-            if (state.foxReplaceFilePicker === picker) state.foxReplaceFilePicker = null;
-        };
+
+        const cleanup = () => cleanupFoxReplaceFilePicker(picker);
+
         picker.addEventListener("change", async () => {
-            const file = picker.files?.[0];
             try {
+                const file = picker.files?.[0];
+
                 if (!file) return;
+
                 const parsed = validateFoxReplaceJSON(JSON.parse(await file.text()), { strictRegex: true });
+
                 const saved = await saveFoxReplaceDatabase(parsed);
+
                 state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
+
                 renderRows();
+
                 const totalRules = getFoxReplaceRuleCount(saved);
+
                 alert(
                     `FoxReplace imported: ${saved.groups.length} groups, ${totalRules} rules. Previous FoxReplace JSON data was replaced.`
                 );
@@ -552,9 +627,18 @@
                 cleanup();
             }
         });
+
         picker.addEventListener("cancel", cleanup, { once: true });
-        picker.click();
+
+        try {
+            picker.click();
+        } catch (error) {
+            cleanup();
+            console.error("[WNC] Could not open FoxReplace file picker:", error);
+            alert("Could not open the FoxReplace file picker.");
+        }
     }
+
     // ---------------------------------------------------------------------
     // DOM visibility and text extraction
     // ---------------------------------------------------------------------
@@ -722,34 +806,34 @@
     // ---------------------------------------------------------------------
     function isSentenceStartPosition(text, startPos) {
         let i = startPos - 1;
-        while (i >= 0 && /[—–\- \t\r\n"'“”‘’(\[{<:]/.test(text[i])) {
-            if (text[i] === "\n" || text[i] === "\r") {
-                return true;
-            }
+
+        while (i >= 0 && /[—–\- \t\r\n"'“”‘’([{<]/.test(text[i])) {
+            if (text[i] === "\n" || text[i] === "\r") return true;
             i--;
         }
+
         if (i < 0) return true;
+
         const ch = text[i];
-        if (ch === ":" || ch === "\n" || ch === "\r") {
-            return true;
-        }
-        if (ch === "!" || ch === "?" || ch === "…") {
-            return true;
-        }
+
+        if (ch === ":" || ch === "\n" || ch === "\r") return true;
+        if (ch === "!" || ch === "?" || ch === "…") return true;
+
         if (ch === ".") {
-            if (i >= 2 && text.slice(i - 2, i + 1) === "...") {
-                return true;
-            }
-            const beforeDot = text.slice(0, i);
-            const prevWordMatch = beforeDot.match(/([A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+)$/);
+            if (i >= 2 && text.slice(i - 2, i + 1) === "...") return true;
+
+            const prevWordMatch = text.slice(0, i).match(/([A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+)$/);
+
             if (prevWordMatch) {
                 const prevWord = prevWordMatch[1];
                 if (ABBREVIATIONS.has(prevWord) || /^[A-Z]$/.test(prevWord)) {
                     return false;
                 }
             }
+
             return true;
         }
+
         return false;
     }
 
@@ -882,6 +966,176 @@
             .filter(Boolean)
             .join(" ");
     }
+    function normalizeAliasPart(part) {
+        return String(part || "")
+            .normalize("NFKC")
+            .trim()
+            .replace(/[‐‑‒–—]/g, "-")
+            .replace(/\.+$/, "")
+            .toLocaleLowerCase();
+    }
+
+    function normalizeCanonicalHyphenatedToken(token) {
+        return String(token || "")
+            .normalize("NFKC")
+            .trim()
+            .replace(/[‐‑‒–—]/g, "-")
+            .replace(/\.+$/, "");
+    }
+
+    function getTokenBoundaryKey(phrase) {
+        return JSON.stringify(getCandidateTokens(phrase));
+    }
+
+    function buildHyphenatedNameAliases(occurrences, knownTokens) {
+        const candidatesByKey = new Map();
+
+        for (const occurrence of occurrences || []) {
+            if (occurrence?.atSentenceStart) continue;
+
+            const tokens = String(occurrence?.phrase || "")
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((token) => normalizeToken(token, knownTokens))
+                .filter(Boolean);
+
+            for (const rawToken of tokens) {
+                const canonical = normalizeCanonicalHyphenatedToken(rawToken);
+
+                if (!canonical.includes("-")) continue;
+
+                const parts = canonical.split("-").map(normalizeAliasPart).filter(Boolean);
+
+                if (parts.length < 2) continue;
+
+                const canonicalIdentity = parts.join("-");
+
+                const aliasKeys = [JSON.stringify([parts.join("")]), JSON.stringify(parts)];
+
+                for (const key of aliasKeys) {
+                    if (!candidatesByKey.has(key)) {
+                        candidatesByKey.set(key, new Map());
+                    }
+
+                    const identities = candidatesByKey.get(key);
+
+                    if (!identities.has(canonicalIdentity)) {
+                        identities.set(canonicalIdentity, {
+                            variants: new Map()
+                        });
+                    }
+
+                    const identity = identities.get(canonicalIdentity);
+
+                    identity.variants.set(canonical, (identity.variants.get(canonical) || 0) + 1);
+                }
+            }
+        }
+
+        const aliases = new Map();
+
+        for (const [key, identities] of candidatesByKey) {
+            if (identities.size !== 1) continue;
+
+            const identity = identities.values().next().value;
+
+            const canonical = [...identity.variants.entries()].sort(
+                (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+            )[0]?.[0];
+
+            if (canonical) aliases.set(key, canonical);
+        }
+
+        return aliases;
+    }
+
+    function normalizeHyphenatedNameForms(tokens, aliases) {
+        if (!Array.isArray(tokens) || !tokens.length || !aliases?.size) {
+            return Array.isArray(tokens) ? [...tokens] : [];
+        }
+
+        const normalized = tokens.map((token) => normalizeCanonicalHyphenatedToken(token));
+
+        let maxSpan = 1;
+
+        for (const key of aliases.keys()) {
+            try {
+                const parts = JSON.parse(key);
+                if (Array.isArray(parts)) {
+                    maxSpan = Math.max(maxSpan, parts.length);
+                }
+            } catch {
+                // Ignore malformed alias keys.
+            }
+        }
+
+        const result = [];
+        let index = 0;
+
+        while (index < normalized.length) {
+            const token = normalized[index];
+
+            if (token.includes("-")) {
+                const parts = token.split("-").map(normalizeAliasPart).filter(Boolean);
+
+                const compactKey = JSON.stringify([parts.join("")]);
+
+                result.push(aliases.get(compactKey) || token);
+                index++;
+                continue;
+            }
+
+            const part = normalizeAliasPart(token);
+
+            if (!part) {
+                result.push(token);
+                index++;
+                continue;
+            }
+
+            // Compact aliases are only applied to tokens that have
+            // independent hyphenated-name evidence in the alias map.
+            const compactMatch = aliases.get(JSON.stringify([part]));
+
+            if (compactMatch) {
+                result.push(compactMatch);
+                index++;
+                continue;
+            }
+
+            let bestMatch = null;
+            let bestLength = 0;
+
+            const maxLength = Math.min(maxSpan, normalized.length - index);
+
+            for (let length = maxLength; length >= 2; length--) {
+                const slice = normalized.slice(index, index + length);
+
+                if (slice.some((value) => value.includes("-"))) continue;
+
+                const key = JSON.stringify(slice.map(normalizeAliasPart));
+
+                const match = aliases.get(key);
+
+                if (match) {
+                    bestMatch = match;
+                    bestLength = length;
+                    break;
+                }
+            }
+
+            if (bestMatch) {
+                result.push(bestMatch);
+                index += bestLength;
+            } else {
+                result.push(token);
+                index++;
+            }
+        }
+
+        return result;
+    }
 
     // ---------------------------------------------------------------------
     // 2. Candidate processing
@@ -905,184 +1159,381 @@
             .map((token) =>
                 token
                     .toLocaleLowerCase()
+                    .replace(/[‐‑‒–—]/g, "-")
                     .replace(/\.+$/, "")
-                    .replace(/[-‐‑‒–—]/g, "")
+                    .replace(/-/g, "")
             );
     }
 
     function containsTokenSequence(container, sequence) {
-        if (!sequence.length || sequence.length > container.length) return false;
-        for (let start = 0; start <= container.length - sequence.length; start++) {
-            if (sequence.every((token, offset) => container[start + offset] === token)) return true;
+        if (
+            !Array.isArray(container) ||
+            !Array.isArray(sequence) ||
+            !sequence.length ||
+            sequence.length > container.length
+        ) {
+            return false;
         }
+
+        const lastStart = container.length - sequence.length;
+
+        for (let start = 0; start <= lastStart; start++) {
+            let matches = true;
+
+            for (let offset = 0; offset < sequence.length; offset++) {
+                if (container[start + offset] !== sequence[offset]) {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches) return true;
+        }
+
         return false;
     }
 
     function mergeCandidateRecords(target, source) {
-        const seen = new Set(target.sourceOccurrences || []);
-        for (const occurrence of source.sourceOccurrences || []) {
-            if (!seen.has(occurrence)) {
-                seen.add(occurrence);
-                target.sourceOccurrences.push(occurrence);
+        if (!target || !source || target === source) return target;
+
+        const occurrences = new Set([...(target.sourceOccurrences || []), ...(source.sourceOccurrences || [])]);
+
+        target.sourceOccurrences = [...occurrences];
+
+        target.nonSentenceStartCount = 0;
+        target.sentenceStartCount = 0;
+
+        for (const occurrence of target.sourceOccurrences) {
+            if (occurrence?.atSentenceStart) {
+                target.sentenceStartCount++;
+            } else {
+                target.nonSentenceStartCount++;
             }
         }
-        target.nonSentenceStartCount = (target.nonSentenceStartCount || 0) + (source.nonSentenceStartCount || 0);
-        target.sentenceStartCount = (target.sentenceStartCount || 0) + (source.sentenceStartCount || 0);
+
         target.phraseCount = target.sourceOccurrences.length;
         target.occurrences = target.phraseCount;
         target.maxTokenCount = target.phraseCount;
         target.sortedTokenCounts = [target.phraseCount];
         target.tokenCountsStr = String(target.phraseCount);
-        target.firstPos = Math.min(target.firstPos ?? Infinity, source.firstPos ?? Infinity);
+
+        const positions = [target.firstPos, source.firstPos].filter(
+            (position) => Number.isFinite(position) && position >= 0
+        );
+
+        if (positions.length) {
+            target.firstPos = Math.min(...positions);
+        }
+
+        return target;
     }
 
     function absorbContainedCandidates(candidates) {
-        const ordered = [...candidates].sort(
+        const ordered = [...(candidates || [])].sort(
             (a, b) =>
                 Number(b.phraseCount || 0) - Number(a.phraseCount || 0) ||
                 getCandidateTokens(b.phrase).length - getCandidateTokens(a.phrase).length ||
                 (a.firstPos ?? 0) - (b.firstPos ?? 0)
         );
-        const absorbed = new Set();
-        for (let index = 0; index < ordered.length; index++) {
-            const parent = ordered[index];
-            if (absorbed.has(parent)) continue;
-            const parentTokens = getCandidateTokens(parent.phrase);
-            for (let childIndex = index + 1; childIndex < ordered.length; childIndex++) {
-                const child = ordered[childIndex];
-                if (absorbed.has(child)) continue;
-                const childTokens = getCandidateTokens(child.phrase);
-                if (childTokens.length >= parentTokens.length) continue;
-                if (Number(parent.phraseCount || 0) < Number(child.phraseCount || 0)) continue;
-                if (!containsTokenSequence(parentTokens, childTokens)) continue;
-                mergeCandidateRecords(parent, child);
-                absorbed.add(child);
-            }
-        }
-        return ordered.filter((candidate) => !absorbed.has(candidate));
-    }
 
-    function resolveCandidateBridges(candidates, hiddenPhrases) {
-        if (candidates.length < 2) return candidates;
-        const parents = candidates.map((_, index) => index);
-        const find = (index) => {
-            if (parents[index] !== index) parents[index] = find(parents[index]);
-            return parents[index];
-        };
-        const unite = (left, right) => {
-            const a = find(left);
-            const b = find(right);
-            if (a !== b) parents[b] = a;
-        };
-        const bridges = [
-            ...(hiddenPhrases || []).map((item) => ({ phrase: item.phrase })),
-            ...candidates.map((item) => ({ phrase: item.phrase }))
-        ];
-        const spansFor = (bridgeTokens, candidateTokens) => {
-            const spans = [];
-            for (let start = 0; start <= bridgeTokens.length - candidateTokens.length; start++) {
-                if (candidateTokens.every((token, offset) => bridgeTokens[start + offset] === token)) {
-                    spans.push([start, start + candidateTokens.length]);
+        const tokenCache = new Map(ordered.map((candidate) => [candidate, getCandidateTokens(candidate.phrase)]));
+
+        const possibleParents = new Map();
+
+        // Find every candidate that could safely contain each shorter candidate.
+        for (const child of ordered) {
+            const childTokens = tokenCache.get(child);
+            const parents = [];
+
+            for (const parent of ordered) {
+                if (parent === child) continue;
+
+                const parentTokens = tokenCache.get(parent);
+
+                if (parentTokens.length <= childTokens.length) continue;
+
+                if (Number(parent.phraseCount || 0) < Number(child.phraseCount || 0)) {
+                    continue;
+                }
+
+                if (containsTokenSequence(parentTokens, childTokens)) {
+                    parents.push(parent);
                 }
             }
-            return spans;
-        };
-        const bridgeChoices = [];
-        for (const bridge of bridges) {
-            const bridgeTokens = getCandidateTokens(bridge.phrase);
+
+            possibleParents.set(child, parents);
+        }
+
+        const absorbed = new Set();
+
+        // Absorb only when there is exactly one eligible parent.
+        for (const child of ordered) {
+            const parents = possibleParents.get(child) || [];
+
+            if (parents.length !== 1) continue;
+
+            const parent = parents[0];
+
+            if (absorbed.has(parent)) continue;
+
+            mergeCandidateRecords(parent, child);
+            absorbed.add(child);
+        }
+
+        return ordered.filter((candidate) => !absorbed.has(candidate));
+    }
+    function resolveCandidateBridges(candidates, hiddenPhrases) {
+        if (!Array.isArray(candidates) || candidates.length < 2) {
+            return candidates || [];
+        }
+
+        const candidateTokens = candidates.map((candidate) => getCandidateTokens(candidate.phrase));
+
+        const bridges = [
+            ...(hiddenPhrases || []).map((item) => item.phrase),
+            ...candidates.map((candidate) => candidate.phrase)
+        ];
+
+        const bridgeEvidence = [];
+
+        // Find bridges that contain multiple complete candidates.
+        for (const phrase of bridges) {
+            const displayTokens = String(phrase || "")
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean);
+
+            const bridgeTokens = getCandidateTokens(phrase);
+
             if (bridgeTokens.length < 3) continue;
-            const displayTokens = String(bridge.phrase).trim().split(/\s+/).filter(Boolean);
+
             const matches = [];
+
             for (let index = 0; index < candidates.length; index++) {
-                const candidateTokens = getCandidateTokens(candidates[index].phrase);
-                if (candidateTokens.length < 2) continue;
-                const spans = spansFor(bridgeTokens, candidateTokens);
-                if (spans.length) matches.push({ index, spans });
+                const tokens = candidateTokens[index];
+
+                if (tokens.length < 2 || tokens.length > bridgeTokens.length) {
+                    continue;
+                }
+
+                const spans = [];
+
+                for (let start = 0; start <= bridgeTokens.length - tokens.length; start++) {
+                    let valid = true;
+
+                    for (let offset = 0; offset < tokens.length; offset++) {
+                        if (bridgeTokens[start + offset] !== tokens[offset]) {
+                            valid = false;
+                            break;
+                        }
+                    }
+
+                    if (valid) spans.push([start, start + tokens.length]);
+                }
+
+                if (spans.length) {
+                    matches.push({ index, spans });
+                }
             }
+
             for (let left = 0; left < matches.length; left++) {
                 for (let right = left + 1; right < matches.length; right++) {
                     const a = matches[left];
                     const b = matches[right];
-                    const overlap = a.spans.some(([a0, a1]) =>
-                        b.spans.some(([b0, b1]) => Math.max(a0, b0) < Math.min(a1, b1))
-                    );
-                    if (!overlap) continue;
-                    unite(a.index, b.index);
-                    const start = Math.min(...a.spans.map((span) => span[0]), ...b.spans.map((span) => span[0]));
-                    const end = Math.max(...a.spans.map((span) => span[1]), ...b.spans.map((span) => span[1]));
-                    bridgeChoices.push({
+
+                    let bestOverlap = null;
+
+                    for (const spanA of a.spans) {
+                        for (const spanB of b.spans) {
+                            const start = Math.max(spanA[0], spanB[0]);
+                            const end = Math.min(spanA[1], spanB[1]);
+
+                            if (start >= end) continue;
+
+                            const length = end - start;
+
+                            if (!bestOverlap || length > bestOverlap.length) {
+                                bestOverlap = {
+                                    start: Math.min(spanA[0], spanB[0]),
+                                    end: Math.max(spanA[1], spanB[1]),
+                                    length
+                                };
+                            }
+                        }
+                    }
+
+                    if (!bestOverlap) continue;
+
+                    bridgeEvidence.push({
                         left: a.index,
                         right: b.index,
-                        phrase: displayTokens.slice(start, end).join(" "),
-                        spanLength: end - start,
-                        bridgeLength: displayTokens.length
+                        phrase: displayTokens.slice(bestOverlap.start, bestOverlap.end).join(" "),
+                        start: bestOverlap.start,
+                        end: bestOverlap.end,
+                        spanLength: bestOverlap.end - bestOverlap.start,
+                        bridgeLength: displayTokens.length,
+                        bridgeTokens
                     });
                 }
             }
         }
 
-        const groups = new Map();
-        candidates.forEach((candidate, index) => {
-            const root = find(index);
-            if (!groups.has(root)) groups.set(root, []);
-            groups.get(root).push({ candidate, index });
-        });
-        const output = [];
-        for (const [root, entries] of groups) {
-            const members = entries.map((entry) => entry.candidate);
-            if (members.length === 1) {
-                output.push(members[0]);
-                continue;
+        // A group is valid only when one actual bridge independently
+        // contains every complete candidate in that group.
+        const validGroups = [];
+        const assigned = new Set();
+
+        const orderedEvidence = [...bridgeEvidence].sort(
+            (a, b) => b.bridgeLength - a.bridgeLength || b.spanLength - a.spanLength || a.phrase.localeCompare(b.phrase)
+        );
+
+        for (const evidence of orderedEvidence) {
+            const members = [];
+
+            for (let index = 0; index < candidates.length; index++) {
+                if (containsTokenSequence(evidence.bridgeTokens, candidateTokens[index])) {
+                    members.push(index);
+                }
             }
-            const merged = { ...members[0], sourceOccurrences: [...(members[0].sourceOccurrences || [])] };
-            for (let index = 1; index < members.length; index++) mergeCandidateRecords(merged, members[index]);
-            const memberIndices = new Set(entries.map((entry) => entry.index));
-            const matchingBridge = bridgeChoices
-                .filter((choice) => memberIndices.has(choice.left) && memberIndices.has(choice.right))
-                .sort((a, b) => b.spanLength - a.spanLength || a.bridgeLength - b.bridgeLength)[0];
-            if (matchingBridge?.phrase) merged.phrase = matchingBridge.phrase;
+
+            if (members.length < 2) continue;
+
+            // Do not merge candidates already assigned to another group.
+            if (members.some((index) => assigned.has(index))) continue;
+
+            members.forEach((index) => assigned.add(index));
+
+            validGroups.push({
+                indices: members,
+                phrase: evidence.bridgeTokens.length ? evidence.phrase : candidates[members[0]].phrase,
+                bridgeTokens: evidence.bridgeTokens
+            });
+        }
+
+        const output = [];
+
+        for (let index = 0; index < candidates.length; index++) {
+            if (assigned.has(index)) continue;
+            output.push(candidates[index]);
+        }
+
+        for (const group of validGroups) {
+            const members = group.indices.map((index) => candidates[index]);
+
+            const merged = {
+                ...members[0],
+                sourceOccurrences: [...(members[0].sourceOccurrences || [])]
+            };
+
+            for (let index = 1; index < members.length; index++) {
+                mergeCandidateRecords(merged, members[index]);
+            }
+
+            // Use the complete actual bridge phrase, not its pairwise overlap.
+            const coveringBridges = bridges
+                .map((phrase) => ({
+                    phrase: String(phrase || "").trim(),
+                    tokens: getCandidateTokens(phrase)
+                }))
+                .filter(
+                    (bridge) =>
+                        bridge.tokens.length > 0 &&
+                        group.indices.every((memberIndex) =>
+                            containsTokenSequence(bridge.tokens, candidateTokens[memberIndex])
+                        )
+                )
+                .sort((a, b) => b.tokens.length - a.tokens.length || a.phrase.localeCompare(b.phrase));
+
+            if (coveringBridges.length) {
+                merged.phrase = coveringBridges[0].phrase;
+            } else {
+                const longest = [...members].sort(
+                    (a, b) =>
+                        getCandidateTokens(b.phrase).length - getCandidateTokens(a.phrase).length ||
+                        Number(b.phraseCount || 0) - Number(a.phraseCount || 0) ||
+                        a.phrase.localeCompare(b.phrase)
+                )[0];
+
+                merged.phrase = longest.phrase;
+            }
+
             merged.normalizedTokens = merged.phrase.split(/\s+/).filter(Boolean);
             merged.identity = normalizeNameIdentity(merged.phrase);
             merged.identityKey = merged.identity;
+
             output.push(merged);
         }
+
         return output;
     }
 
     function processCandidates(occurrences) {
         const phraseMap = new Map();
         const hiddenMap = new Map();
+
         const source = (occurrences || []).filter((occurrence) => {
             const tokens = String(occurrence?.phrase || "")
                 .split(/\s+/)
                 .filter(Boolean);
+
             return tokens.length > 0 && tokens.every((token) => !isContraction(token));
         });
+
+        // Build shared normalization data once.
         const knownTokens = buildKnownTokens(source);
+        const knownDiscoveryTokens = new Set([...knownTokens].map(getDiscoveryCompactToken).filter(Boolean));
+
+        // Only non-sentence-start evidence establishes aliases.
+        const hyphenatedNameAliases = buildHyphenatedNameAliases(source, knownTokens);
+
         const prepared = [];
 
         const addHidden = (phrase) => {
-            const existing = hiddenMap.get(phrase) || { phrase, count: 0, sentenceStartCount: 0 };
+            const existing = hiddenMap.get(phrase) || {
+                phrase,
+                count: 0,
+                sentenceStartCount: 0
+            };
+
             existing.count++;
             existing.sentenceStartCount++;
+
             hiddenMap.set(phrase, existing);
         };
 
+        // Normalize every occurrence once, before candidate counting.
         for (const occurrence of source) {
             const original = String(occurrence.phrase || "").trim();
-            if (!original || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(original)) continue;
+
+            if (!original || !/[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(original)) {
+                continue;
+            }
+
             const tokens = original
                 .split(/\s+/)
                 .filter(Boolean)
                 .map((token) => normalizeToken(token, knownTokens));
+
             if (!tokens.length) continue;
-            prepared.push({ occurrence, original, phrase: tokens.join(" "), atStart: !!occurrence.atSentenceStart });
+
+            const normalizedTokens = normalizeHyphenatedNameForms(tokens, hyphenatedNameAliases);
+
+            const phrase = normalizedTokens.join(" ");
+
+            prepared.push({
+                occurrence,
+                original,
+                phrase,
+                atStart: !!occurrence.atSentenceStart
+            });
         }
 
-        // Stage 1: only non-sentence-start occurrences establish candidate identities.
+        // Stage 1: only non-sentence-start occurrences establish candidates.
         for (const item of prepared) {
             if (item.atStart) continue;
+
             const identity = normalizeNameIdentity(item.phrase);
+
             if (!phraseMap.has(identity)) {
                 phraseMap.set(identity, {
                     identity,
@@ -1095,9 +1546,12 @@
                     firstPos: item.occurrence.position ?? item.occurrence.startPos ?? 0
                 });
             }
+
             const candidate = phraseMap.get(identity);
+
             candidate.sourceOccurrences.push(item.occurrence);
             candidate.nonSentenceStartCount++;
+
             candidate.firstPos = Math.min(
                 candidate.firstPos,
                 item.occurrence.position ?? item.occurrence.startPos ?? 0
@@ -1105,40 +1559,52 @@
         }
 
         const established = [...phraseMap.values()];
+
+        // Index established candidates using token-boundary-preserving keys.
         const candidateMatchMap = new Map();
+
         for (const candidate of established) {
-            const compactKey = getCandidateTokens(candidate.phrase).join("");
-            if (!candidateMatchMap.has(compactKey)) candidateMatchMap.set(compactKey, []);
-            candidateMatchMap.get(compactKey).push(candidate);
+            const key = getTokenBoundaryKey(candidate.phrase);
+
+            if (!candidateMatchMap.has(key)) {
+                candidateMatchMap.set(key, []);
+            }
+
+            candidateMatchMap.get(key).push(candidate);
         }
 
-        // Stage 2: sentence-start phrases only add counts to the longest existing suffix match.
-        // Compact comparison also recognizes Tae-min / Taemin / Tae Min without merging
-        // those independently established spellings until discovery normalization.
+        // Stage 2: sentence-start phrases add counts to an
+        // unambiguous longest existing suffix match.
         for (const item of prepared) {
             if (!item.atStart) continue;
-            addHidden(item.original);
+
+            addHidden(item.phrase);
+
             const tokens = item.phrase.split(/\s+/).filter(Boolean);
+
             let best = null;
             let bestLength = 0;
+
             for (let start = 0; start < tokens.length; start++) {
                 const suffix = tokens.slice(start).join(" ");
-                const compactKey = getCandidateTokens(suffix).join("");
-                const matching = candidateMatchMap.get(compactKey) || [];
-                const candidate = [...matching].sort(
-                    (a, b) =>
-                        Number(b.nonSentenceStartCount || 0) - Number(a.nonSentenceStartCount || 0) ||
-                        String(a.phrase || "").localeCompare(String(b.phrase || ""))
-                )[0];
+                const key = getTokenBoundaryKey(suffix);
+                const matching = candidateMatchMap.get(key) || [];
+
+                if (matching.length !== 1) continue;
+
+                const candidate = matching[0];
                 const length = tokens.length - start;
-                if (candidate && length > bestLength) {
+
+                if (length > bestLength) {
                     best = candidate;
                     bestLength = length;
                 }
             }
+
             if (best) {
                 best.sourceOccurrences.push(item.occurrence);
                 best.sentenceStartCount++;
+
                 best.firstPos = Math.min(
                     best.firstPos ?? Infinity,
                     item.occurrence.position ?? item.occurrence.startPos ?? Infinity
@@ -1146,9 +1612,11 @@
             }
         }
 
-        // Stage 3: finalize counts, absorb contained phrases, then apply rarity without token exemptions.
+        // Stage 3: finalize counts, absorb contained phrases,
+        // then apply rarity filtering.
         const counted = established.map((candidate) => {
             const phraseCount = candidate.sourceOccurrences.length;
+
             return {
                 ...candidate,
                 occurrences: phraseCount,
@@ -1158,15 +1626,32 @@
                 tokenCountsStr: String(phraseCount)
             };
         });
+
         const absorbed = absorbContainedCandidates(counted);
         const rareFiltered = applyEarlyRarityFilter(absorbed);
 
-        state.hiddenPhrases = [...hiddenMap.values()].sort(
-            (a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase)
+        // Stage 4: remove hidden phrases that exactly match
+        // a surviving candidate after discovery normalization.
+        const normalizedCandidates = getDiscoveryCandidates(rareFiltered, true);
+
+        const candidateKeys = new Set(
+            normalizedCandidates.map((candidate) => candidate.discoveryTokens.join("\u001f"))
         );
 
-        // Stage 4: hidden sentence-start phrases bridge surviving established candidates.
+        const hiddenPhrases = [...hiddenMap.values()]
+            .filter((hidden) => {
+                const normalized = normalizeDiscoveryTokens({ phrase: hidden.phrase }, knownDiscoveryTokens);
+
+                return !candidateKeys.has(normalized.join("\u001f"));
+            })
+            .sort((a, b) => b.count - a.count || a.phrase.localeCompare(b.phrase));
+
+        state.hiddenPhrases = hiddenPhrases;
+
+        // Stage 5: remaining hidden sentence-start phrases bridge
+        // surviving established candidates.
         const bridged = resolveCandidateBridges(rareFiltered, state.hiddenPhrases);
+
         return bridged.sort(
             (a, b) => Number(b.phraseCount || 0) - Number(a.phraseCount || 0) || (a.firstPos ?? 0) - (b.firstPos ?? 0)
         );
@@ -1382,24 +1867,15 @@
     function compileFoxReplaceRule(rule) {
         const input = String(rule.input || "");
         const sensitive = rule.caseSensitive === true;
-        const flags = sensitive ? "gu" : "giu";
+        const flags = sensitive ? "" : "i";
+
         if (rule.inputType === "regexp") {
-            try {
-                return new RegExp(input, flags);
-            } catch (error) {
-                // FoxReplace regexes may use legacy identity escapes (for example \- or \_).
-                // Retry without Unicode mode for those patterns; this preserves their legacy meaning.
-                if (
-                    flags.includes("u") &&
-                    /invalid (?:identity )?escape|invalid escape/i.test(String(error?.message || error))
-                ) {
-                    return new RegExp(input, flags.replace("u", ""));
-                }
-                throw error;
-            }
+            return new RegExp(input, flags);
         }
+
         const escaped = input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        return new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`, flags);
+
+        return new RegExp(`(?<![A-Za-z0-9_])(?:${escaped})(?![A-Za-z0-9_])`, flags);
     }
 
     function getPageMatchedFoxReplaceRules() {
@@ -1433,65 +1909,44 @@
         return rules;
     }
 
-    function normalizeComparableText(val) {
-        return String(val ?? "")
-            .normalize("NFKC")
-            .replace(/[’‘]/g, "'")
-            .replace(/\s+/g, " ")
-            .trim();
-    }
-
     function countMatchedWordTokens(text) {
-        const matches = String(text || "").match(/[\p{L}\p{N}\p{M}_-]+/gu);
+        const matches = String(text || "").match(/[A-Za-z0-9_-]+/g);
         return matches ? matches.length : 0;
     }
 
     // Input matching: checks whether a rule's input pattern matches within `targetText` (longer phrases allowed).
+
     function matchFoxReplaceInput(targetText, rule) {
-        const phrase = normalizeComparableText(targetText);
-        const inputText = String(rule?.input ?? "").trim();
-        if (!phrase || !inputText) return 0;
+        const phrase = String(targetText ?? "");
+        const inputText = String(rule?.input ?? "");
+
+        if (!phrase || !inputText.trim()) return 0;
 
         try {
-            if (rule.inputType === "regexp") {
-                const flags = rule.caseSensitive === true ? "gu" : "giu";
-                const rx = new RegExp(inputText, flags);
-                const found = phrase.match(rx);
-                // Zero-width regexes match every candidate without identifying any text.
-                if (!found || !found.length || found[0] === "") return 0;
-                return Math.max(1, countMatchedWordTokens(found[0]));
-            }
+            const rx = compileFoxReplaceRule({
+                inputType: rule.inputType || "text",
+                input: inputText,
+                caseSensitive: rule.caseSensitive
+            });
+            const found = rx.exec(phrase);
 
-            const normalizedInput = normalizeComparableText(inputText);
-            if (!normalizedInput) return 0;
-            const escaped = normalizedInput.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const flags = rule.caseSensitive === true ? "gu" : "giu";
-            const boundaryPattern = new RegExp(
-                `(?<![\\p{L}\\p{N}\\p{M}_])(?:${escaped})(?![\\p{L}\\p{N}\\p{M}_])`,
-                flags
-            );
-            const found = phrase.match(boundaryPattern);
-            if (!found || !found.length) return 0;
-            return Math.max(1, countMatchedWordTokens(found[0]));
+            return found?.[0] ? Math.max(1, countMatchedWordTokens(found[0])) : 0;
         } catch {
             return 0;
         }
     }
 
-    // Output matching: 100% exact equality required exclusively for output matches.
     function matchFoxReplaceOutputExact(targetText, rule) {
-        const phrase = normalizeComparableText(targetText);
-        const rawOutput = String(rule?.output ?? "");
-        if (rawOutput.includes("$")) return 0;
-        const outputText = normalizeComparableText(rawOutput);
-        if (!phrase || !outputText) return 0;
+        const phrase = String(targetText ?? "");
+        const outputText = String(rule?.output ?? "");
 
-        const left = rule.caseSensitive === true ? phrase : phrase.toLowerCase();
-        const right = rule.caseSensitive === true ? outputText : outputText.toLowerCase();
-        if (left !== right) return 0;
-        return Math.max(1, countMatchedWordTokens(phrase));
+        if (!phrase || !outputText || outputText.includes("$")) return 0;
+
+        const matches =
+            rule.caseSensitive === true ? phrase === outputText : phrase.toLowerCase() === outputText.toLowerCase();
+
+        return matches ? Math.max(1, countMatchedWordTokens(phrase)) : 0;
     }
-
     function getCandidateFoxReplaceMatches(candidate) {
         const rules = state.pageMatchedFoxReplaceRules || [];
         const phrase = String(candidate.phrase || "").trim();
@@ -1545,6 +2000,23 @@
             }
         };
 
+        const getCaseInsensitiveOutputKey = (value) => String(value ?? "").toLowerCase();
+
+        const outputsMatch = (firstEntry, secondEntry) => {
+            const first = String(firstEntry.rule.output ?? "");
+            const second = String(secondEntry.rule.output ?? "");
+
+            if (!first || !second || first.includes("$") || second.includes("$")) {
+                return false;
+            }
+
+            if (firstEntry.rule.caseSensitive === true && secondEntry.rule.caseSensitive === true) {
+                return first === second;
+            }
+
+            return getCaseInsensitiveOutputKey(first) === getCaseInsensitiveOutputKey(second);
+        };
+
         for (const direct of directMatches) {
             const rootId = direct.entry.ruleId;
 
@@ -1554,22 +2026,10 @@
             const visitedValues = new Set();
 
             const addDuplicateOutputs = (sourceEntry, depth) => {
-                const sourceOutput = String(sourceEntry.rule.output ?? "");
-
-                if (!sourceOutput || sourceOutput.includes("$")) return;
-
                 for (const duplicateEntry of rules) {
                     if (duplicateEntry.ruleId === sourceEntry.ruleId) continue;
+                    if (!outputsMatch(sourceEntry, duplicateEntry)) continue;
 
-                    const rawDuplicateOutput = String(duplicateEntry.rule.output ?? "");
-                    if (rawDuplicateOutput.includes("$")) continue;
-                    const duplicateOutput = normalizeComparableText(rawDuplicateOutput);
-                    const normalizedSourceOutput = normalizeComparableText(sourceOutput);
-                    const outputsMatch =
-                        sourceEntry.rule.caseSensitive === true && duplicateEntry.rule.caseSensitive === true
-                            ? normalizedSourceOutput === duplicateOutput
-                            : normalizedSourceOutput.toLocaleLowerCase() === duplicateOutput.toLocaleLowerCase();
-                    if (!outputsMatch) continue;
                     addResult(duplicateEntry, "duplicate output", depth, rootId);
                 }
             };
@@ -1586,7 +2046,6 @@
 
             while (queueIndex < queue.length) {
                 const replacement = queue[queueIndex++];
-
                 if (!replacement || visitedValues.has(replacement)) {
                     continue;
                 }
@@ -1614,9 +2073,7 @@
         }
 
         for (const outputMatch of outputMatches) {
-            const entry = outputMatch.entry;
-
-            addResult(entry, "output", 0, entry.ruleId, outputMatch.tokenMatchCount);
+            addResult(outputMatch.entry, "output", 0, outputMatch.entry.ruleId, outputMatch.tokenMatchCount);
         }
 
         const relationOrder = {
@@ -1638,23 +2095,164 @@
     // ---------------------------------------------------------------------
     // 3. Discovery grouping & within-group count sorting
     // ---------------------------------------------------------------------
-    function normalizeDiscoveryTokens(candidate) {
-        return getCandidateTokens(candidate.phrase || "");
+    function getDiscoveryTokenParts(phrase) {
+        return String(phrase || "")
+            .normalize("NFKC")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((token) => token.replace(/[‐‑‒–—]/g, "-").replace(/\.+$/, ""));
     }
 
-    function getDiscoveryCandidates(originalCandidates) {
+    function getDiscoveryCompactToken(token) {
+        return String(token || "")
+            .toLocaleLowerCase()
+            .replace(/[‐‑‒–—-]/g, "");
+    }
+
+    // Normalize spacing only when adjacent tokens form an evidenced single-token
+    // variant elsewhere in this candidate set. Keep phrase-token boundaries intact.
+    function normalizeDiscoveryTokens(candidate, knownCompactTokens = new Set()) {
+        const raw = getDiscoveryTokenParts(candidate.phrase || "");
+        const known = knownCompactTokens;
+        const output = [];
+
+        for (let index = 0; index < raw.length; ) {
+            let compact = getDiscoveryCompactToken(raw[index]);
+            let end = index + 1;
+            let best = null;
+
+            while (end < raw.length) {
+                const next = compact + getDiscoveryCompactToken(raw[end]);
+
+                if (!known.has(next)) break;
+
+                compact = next;
+                best = compact;
+                end++;
+            }
+
+            if (best) {
+                output.push(best);
+                index = end;
+            } else {
+                output.push(getDiscoveryCompactToken(raw[index]));
+                index++;
+            }
+        }
+
+        return output;
+    }
+    function canonicalizeDiscoveryPhrase(phrase, members, normalizedTokens, compoundCompactTokens, compoundSegments) {
+        const raw = getDiscoveryTokenParts(phrase);
+        const hasSegmentationVariant = members.some(
+            (member) => getDiscoveryTokenParts(member.phrase).length !== normalizedTokens.length
+        );
+        const output = [];
+        let tokenIndex = 0;
+        for (let index = 0; index < raw.length; ) {
+            const token = raw[index];
+            const compact = getDiscoveryCompactToken(token);
+            const target = normalizedTokens[tokenIndex];
+            let combined = compact;
+            let end = index + 1;
+            while (combined !== target && end < raw.length && target.startsWith(combined)) {
+                combined += getDiscoveryCompactToken(raw[end]);
+                end++;
+            }
+            if (combined === target) {
+                const pieces = raw.slice(index, end);
+                const hadHyphen = pieces.some((piece) => piece.includes("-"));
+                if (hadHyphen || (hasSegmentationVariant && pieces.length > 1) || compoundCompactTokens.has(target)) {
+                    let splitPieces = pieces.flatMap((piece) => piece.split("-").filter(Boolean));
+                    if (splitPieces.length === 1 && compoundSegments.has(target)) {
+                        splitPieces = compoundSegments.get(target);
+                    }
+                    const first = splitPieces[0] || "";
+                    output.push(
+                        first.charAt(0).toLocaleUpperCase() +
+                            first.slice(1).toLocaleLowerCase() +
+                            splitPieces
+                                .slice(1)
+                                .map((part) => "-" + part.toLocaleLowerCase())
+                                .join("")
+                    );
+                } else {
+                    output.push(pieces.join(" "));
+                }
+                index = end;
+                tokenIndex++;
+            } else {
+                output.push(token);
+                index++;
+                tokenIndex++;
+            }
+        }
+        return output.join(" ");
+    }
+    function getDiscoveryCandidates(originalCandidates, forceNormalize = false) {
         if (!Array.isArray(originalCandidates) || !originalCandidates.length) return [];
+
         const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
+
+        const knownCompactTokens = new Set();
+
+        for (const candidate of originalCandidates) {
+            for (const token of getDiscoveryTokenParts(candidate.phrase)) {
+                const compact = getDiscoveryCompactToken(token);
+                if (compact) knownCompactTokens.add(compact);
+            }
+        }
+
+        const compoundCompactTokens = new Set();
+        const compoundSegments = new Map();
+
+        for (const candidate of originalCandidates) {
+            const parts = getDiscoveryTokenParts(candidate.phrase);
+
+            // Preserve segmentation from already-hyphenated evidence.
+            for (const part of parts) {
+                if (!part.includes("-")) continue;
+
+                const compact = getDiscoveryCompactToken(part);
+                const segments = part.split("-").filter(Boolean);
+
+                if (!compact || segments.length < 2) continue;
+
+                compoundCompactTokens.add(compact);
+
+                if (!compoundSegments.has(compact)) {
+                    compoundSegments.set(compact, segments);
+                }
+            }
+
+            // Also recognize spaced variants supported by a known compact token.
+            for (let index = 0; index < parts.length - 1; index++) {
+                const joined = getDiscoveryCompactToken(parts[index]) + getDiscoveryCompactToken(parts[index + 1]);
+
+                if (!knownCompactTokens.has(joined)) continue;
+
+                compoundCompactTokens.add(joined);
+
+                if (!compoundSegments.has(joined)) {
+                    compoundSegments.set(joined, [parts[index], parts[index + 1]]);
+                }
+            }
+        }
+
         const candidates = originalCandidates.map((candidate) => ({
             ...candidate,
-            discoveryTokens: normalizeDiscoveryTokens(candidate)
+            discoveryTokens: normalizeDiscoveryTokens(candidate, knownCompactTokens)
         }));
+
+        const hasHyphen = (candidate) => /[-‐‑‒–—]/.test(String(candidate.phrase || ""));
+
         const sortByFrequency = (a, b) =>
             getCount(b) - getCount(a) ||
-            (a.firstPos ?? 0) - (b.firstPos ?? 0) ||
-            String(a.phrase || "").localeCompare(String(b.phrase || ""));
+            Number(hasHyphen(b)) - Number(hasHyphen(a)) ||
+            (a.firstPos ?? 0) - (b.firstPos ?? 0);
 
-        if (state.settings.discoverySortActive === false) {
+        if (state.settings.discoverySortActive === false && !forceNormalize) {
             return candidates.sort(sortByFrequency).map((candidate, index) => ({
                 ...candidate,
                 familyId: `flat-${index}`,
@@ -1663,110 +2261,45 @@
             }));
         }
 
-        // Only complete compact-phrase equivalence is grouped. Shared tokens never create a relationship.
+        // Preserve complete phrase-token boundaries.
         const groups = new Map();
+
         for (const candidate of candidates) {
-            const key = candidate.discoveryTokens.join("");
+            const key = candidate.discoveryTokens.join("\u001f");
+
             if (!groups.has(key)) groups.set(key, []);
+
             groups.get(key).push(candidate);
         }
 
         const output = [];
+
         for (const members of groups.values()) {
             const representative = [...members].sort(sortByFrequency)[0];
-            const spellings = new Set(members.map((member) => String(member.phrase || "").trim()));
-            let displayPhrase = representative.phrase;
-            const hasHyphen = [...spellings].some((phrase) => /[-‐‑‒–—]/.test(phrase));
-            const hasSegmentationVariant = members.some(
-                (member) => member.discoveryTokens.length !== representative.discoveryTokens.length
+            const normalizedTokens = representative.discoveryTokens;
+
+            const displayPhrase = canonicalizeDiscoveryPhrase(
+                representative.phrase,
+                members,
+                normalizedTokens,
+                compoundCompactTokens,
+                compoundSegments
             );
-            if (spellings.size > 1 && (hasHyphen || hasSegmentationVariant)) {
-                const shortest = [...members].sort(
-                    (a, b) =>
-                        a.discoveryTokens.length - b.discoveryTokens.length ||
-                        (hasHyphen
-                            ? Number(!/[-‐‑‒–—]/.test(String(a.phrase || ""))) -
-                              Number(!/[-‐‑‒–—]/.test(String(b.phrase || "")))
-                            : 0) ||
-                        sortByFrequency(a, b)
-                )[0];
-                const baseTokens = String(shortest.phrase || "")
-                    .trim()
-                    .split(/\s+/)
-                    .filter(Boolean);
-                const alternatives = members
-                    .filter((member) => member.discoveryTokens.length > baseTokens.length)
-                    .sort((a, b) => b.discoveryTokens.length - a.discoveryTokens.length);
-                let canonicalTokens = baseTokens.map((token) =>
-                    token
-                        .replace(/[-‐‑‒–—]/g, " ")
-                        .split(/\s+/)
-                        .filter(Boolean)
-                        .join("-")
-                );
-                for (const alternative of alternatives) {
-                    const parts = String(alternative.phrase || "")
-                        .trim()
-                        .split(/\s+/)
-                        .filter(Boolean);
-                    const aligned = [];
-                    let partIndex = 0;
-                    let valid = true;
-                    for (const baseToken of baseTokens) {
-                        const target = getCandidateTokens(baseToken).join("");
-                        let combined = "";
-                        const group = [];
-                        while (partIndex < parts.length && combined.length < target.length) {
-                            const piece = parts[partIndex++];
-                            group.push(piece);
-                            combined += getCandidateTokens(piece).join("");
-                            if (combined === target) break;
-                            if (!target.startsWith(combined)) {
-                                valid = false;
-                                break;
-                            }
-                        }
-                        if (!valid || combined !== target) {
-                            valid = false;
-                            break;
-                        }
-                        aligned.push(
-                            group
-                                .map((piece) =>
-                                    piece
-                                        .replace(/[-‐‑‒–—]/g, " ")
-                                        .split(/\s+/)
-                                        .filter(Boolean)
-                                        .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-                                        .join("-")
-                                )
-                                .join("-")
-                        );
-                    }
-                    if (valid && partIndex === parts.length) {
-                        canonicalTokens = aligned;
-                        break;
-                    }
-                }
-                displayPhrase = canonicalTokens
-                    .map((token) =>
-                        token
-                            .split("-")
-                            .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
-                            .join("-")
-                    )
-                    .join(" ");
-            }
+
             const sourceOccurrences = [...new Set(members.flatMap((member) => member.sourceOccurrences || []))];
+
             const summedCount = members.reduce((sum, member) => sum + getCount(member), 0);
             const count = sourceOccurrences.length || summedCount;
-            const merged = {
+
+            const identity = normalizeNameIdentity(displayPhrase);
+
+            output.push({
                 ...representative,
                 phrase: displayPhrase,
-                identity: normalizeNameIdentity(displayPhrase),
-                identityKey: normalizeNameIdentity(displayPhrase),
+                identity,
+                identityKey: identity,
                 normalizedTokens: displayPhrase.split(/\s+/).filter(Boolean),
-                discoveryTokens: getCandidateTokens(displayPhrase),
+                discoveryTokens: normalizedTokens,
                 sourceOccurrences,
                 nonSentenceStartCount: members.reduce(
                     (sum, member) => sum + Number(member.nonSentenceStartCount || 0),
@@ -1777,16 +2310,16 @@
                 occurrences: count,
                 familyId: `family-${output.length}`,
                 familyTotalCount: count,
-                familyMaxCount: Math.max(...members.map(getCount))
-            };
-            output.push(merged);
+                familyMaxCount: Math.max(...members.map(getCount)),
+                ...(forceNormalize ? { _normalizationMembers: members } : {})
+            });
         }
+
         return output.sort(sortByFrequency).map((candidate, index) => ({
             ...candidate,
             familyId: `family-${index}`
         }));
     }
-
     // ---------------------------------------------------------------------
     // UI rendering and scan orchestration
     // ---------------------------------------------------------------------
@@ -2002,19 +2535,25 @@
             tbody.appendChild(emptyRow);
         }
     }
+
     function renderRows() {
         const primaryBody = document.getElementById("fr-rows");
         const secondaryBody = document.getElementById("fr-secondary-rows");
 
         if (!primaryBody) return;
 
+        const sortButton = document.getElementById("fr-discovery-sort");
+        if (sortButton) {
+            sortButton.setAttribute("aria-pressed", String(state.settings.discoverySortActive !== false));
+        }
+
         const version = ++state.renderVersion;
+
         const candidates = getDiscoveryCandidates(state.currentCandidates).map((candidate) => ({
             ...candidate,
             _foxReplaceMatches: getCandidateFoxReplaceMatches(candidate)
         }));
 
-        // Diagnostics count candidates with matches, not individual rules.
         const directCount = candidates.filter((candidate) =>
             candidate._foxReplaceMatches.some((match) => match.relation === "direct")
         ).length;
@@ -2045,18 +2584,6 @@
         );
 
         renderHiddenTables();
-
-        const sortButton = document.getElementById("fr-discovery-sort");
-
-        if (sortButton) {
-            const active = state.settings.discoverySortActive !== false;
-
-            sortButton.textContent = "↕";
-            sortButton.setAttribute("aria-pressed", active ? "true" : "false");
-            sortButton.title = active
-                ? "Discovery Sort ON: merge only equivalent complete normalized phrases; sort by combined count. Click for frequency-only sort."
-                : "Discovery Sort OFF: frequency-only sort without equivalence grouping. Click to group equivalent complete phrases.";
-        }
 
         const renderSecondary = () => {
             if (version !== state.renderVersion) return;
@@ -2194,240 +2721,334 @@
 
     function ensureStyle() {
         if (document.getElementById(STYLE_ID)) return;
+
         const style = document.createElement("style");
         style.id = STYLE_ID;
         style.textContent = `
-            #${PANEL_ID} {
-                position: fixed;
-                z-index: 2147483647;
-                display: flex;
-                flex-direction: column;
-                width: fit-content;
-                max-width: calc(100vw - 24px);
-                height: min(850px, calc(100vh - 24px));
-                max-height: calc(100vh - 24px);
-                overflow: hidden;
-                resize: both;
-                min-width: min(560px, calc(100vw - 24px));
-                min-height: min(300px, calc(100vh - 24px));
-                box-sizing: border-box;
-                background: #1c1e22 !important;
-                color: #e8eaf0 !important;
-                border: 1px solid #45484e;
-                border-radius: 6px;
-                box-shadow: 0 5px 24px rgba(0, 0, 0, 0.5);
-                font:
-                    12px/1.15 Arial,
-                    sans-serif;
-                color-scheme: dark;
-            }
-            #${PANEL_ID} *,
-            #${PANEL_ID} *::before,
-            #${PANEL_ID} *::after {
-                box-sizing: border-box;
-            }
-            #${PANEL_ID}.fr-minimized {
-                width: max-content !important;
-                height: auto !important;
-                min-width: 0 !important;
-                min-height: 0 !important;
-                max-height: none !important;
-                resize: none !important;
-                background: transparent !important;
-                border: 0 !important;
-                box-shadow: none !important;
-                border-radius: 0 !important;
-            }
-            #${PANEL_ID} .fr-head {
-                display: flex;
-                align-items: center;
-                gap: 4px;
-                padding: 3px 5px;
-                min-height: 30px;
-                flex-wrap: nowrap;
-                min-width: 0;
-                flex-shrink: 0;
-                overflow: visible;
-                white-space: nowrap;
-                background: #292c32;
-                border-bottom: 1px solid #45484e;
-                cursor: move;
-                user-select: none;
-            }
-            #${PANEL_ID} .fr-candidate-editor {
-                min-width: 160px;
-                max-width: none;
-                flex: 1 1 auto;
-                padding: 2px 6px;
-                border: 1px solid #555;
-                border-radius: 3px;
-                background: #101216;
-                color: #e8eaf0;
-                font: 12px/1.2 Arial, sans-serif;
-            }
-            #${PANEL_ID} .fr-discovery-sort-btn {
-                border-color: #6b7280;
-                background: #1e2430;
-                color: #c7d2fe;
-                min-width: 25px;
-                padding: 2px 5px;
-                font-size: 14px;
-            }
-            #${PANEL_ID} #fr-scan-status {
-                color: #aeb7c5;
-                font: 10px/1 Arial, sans-serif;
-                white-space: nowrap;
-                max-width: 220px;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                cursor: help;
-            }
-            #${PANEL_ID} button,
-            #${PANEL_ID} select {
-                padding: 2px 6px;
-                border: 1px solid #555;
-                border-radius: 3px;
-                background: #101216;
-                color: #fff;
-                font:
-                    11px/1 Arial,
-                    sans-serif;
-                cursor: pointer;
-            }
-            #${PANEL_ID} button:hover {
-                background: #363940;
-            }
-            #${PANEL_ID} .fr-regex-preview-row {
-                display: flex;
-                align-items: center;
-                gap: 5px;
-                min-width: 0;
-                padding: 4px 8px;
-                flex-shrink: 0;
-                background: #1c1e22;
-                border-bottom: 1px solid #45484e;
-            }
-            #${PANEL_ID} #fr-regex-preview {
-                flex: 1;
-                min-width: 0;
-                width: 100%;
-                padding: 3px 5px;
-                border: 1px solid #555;
-                border-radius: 3px;
-                background: #101216;
-                color: #ce9178;
-                font:
-                    11px ui-monospace,
-                    monospace;
-            }
-            #${PANEL_ID}.fr-minimized .fr-regex-preview-row,
-            #${PANEL_ID}.fr-minimized #fr-template,
-            #${PANEL_ID}.fr-minimized #fr-scan,
-            #${PANEL_ID}.fr-minimized #fr-empty,
-            #${PANEL_ID}.fr-minimized #fr-scan-status,
-            #${PANEL_ID}.fr-minimized #fr-tables,
-            #${PANEL_ID}.fr-minimized .fr-tabs {
-                display: none;
-            }
+        #${PANEL_ID} {
+            position: fixed;
+            left: 0;
+            top: 0;
+            z-index: 2147483647;
+            display: flex;
+            flex-direction: column;
+            width: fit-content;
+            max-width: calc(100vw - 24px);
+            height: 100vh;
+            max-height: 100vh;
+            overflow: hidden;
+            min-width: min(560px, calc(100vw - 24px));
+            min-height: min(300px, calc(100vh - 24px));
+            box-sizing: border-box;
+            background: #1c1e22 !important;
+            color: #e8eaf0 !important;
+            border: 1px solid #45484e;
+            border-radius: 6px;
+            box-shadow: 0 5px 24px rgba(0, 0, 0, 0.5);
+            font: 12px/1.15 Arial, sans-serif;
+            color-scheme: dark;
+        }
 
-            #${PANEL_ID} .fr-tabs { display:flex; gap:2px; flex:0 0 auto; }
-            #${PANEL_ID} .fr-tabs .fr-tab { min-width:22px; padding:3px 6px; font-weight:bold; }
-            #${PANEL_ID} .fr-tabs .fr-tab.active { background:#35445a; border-color:#8ab4f8; color:#fff; }
-            #${PANEL_ID} .fr-tab-panel { display:flex; flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; }
-            #${PANEL_ID} .fr-tab-panel[hidden] { display:none !important; }
-            #${PANEL_ID} .fr-tab-panel > .fr-tablewrap { flex:1 1 auto; }
-            #${PANEL_ID} .fr-hidden-panel { gap:4px; }
-            #${PANEL_ID} .fr-hidden-column { display:flex; flex:1 1 100%; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
-            #${PANEL_ID} .fr-hidden-column .fr-tablewrap { flex:1 1 auto; }
+        #${PANEL_ID} *,
+        #${PANEL_ID} *::before,
+        #${PANEL_ID} *::after {
+            box-sizing: border-box;
+        }
 
-            #${PANEL_ID} .fr-tables {
-                display: flex;
-                flex: 1 1 auto;
-                flex-direction: column;
-                min-width: 0;
-                min-height: 0;
-                overflow: hidden;
-                gap: 3px;
-            }
-            #${PANEL_ID} .fr-tablewrap {
-                flex: 1 1 50%;
-                min-width: 0;
-                min-height: 0;
-                width: 100%;
-                overflow: auto;
-                background: #1c1e22;
-                scrollbar-gutter: stable;
-            }
-            #${PANEL_ID} .fr-table-heading {
-                flex: 0 0 auto;
-                padding: 2px 5px;
-                color: #aeb7c5;
-                background: #25282e;
-                font-size: 10px;
-                border-bottom: 1px solid #45484e;
-            }
-            #${PANEL_ID} table {
-                width: max-content;
-                min-width: 0;
-                table-layout: auto;
-                border-collapse: collapse;
-                border-spacing: 0;
-                font:
-                    12px/1.15 Arial,
-                    sans-serif;
-            }
-            #${PANEL_ID} th,
-            #${PANEL_ID} td {
-                width: fit-content;
-                max-width: 360px;
-                padding: 2px 4px;
-                margin: 0;
-                overflow: hidden;
-                text-align: left;
-                border-bottom: 1px solid #2e3137;
-                vertical-align: middle;
-            }
-            #${PANEL_ID} th {
-                position: sticky;
-                top: 0;
-                z-index: 1;
-                background: #25282e;
-                color: #b8beca;
-                font-size: 11px;
-            }
-            #${PANEL_ID} tbody tr.fr-family-even {
-                background: #1c1e22;
-            }
-            #${PANEL_ID} tbody tr.fr-family-odd {
-                background: #252830;
-            }
-            #${PANEL_ID} th.fr-group-col,
-            #${PANEL_ID} td.fr-group-cell {
-                max-width: 200px;
-                width: 200px;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            #${PANEL_ID} .fr-replace-text button {
-                display: inline-block !important;
-                max-width: 280px !important;
-                white-space: nowrap !important;
-                vertical-align: middle;
-            }
-        `;
+        #${PANEL_ID}.fr-minimized {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: max-content !important;
+            height: auto !important;
+            min-width: 0 !important;
+            min-height: 0 !important;
+            max-width: calc(100vw - 12px) !important;
+            max-height: none !important;
+            background: transparent !important;
+            border: 0 !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+        }
+
+        #${PANEL_ID} .fr-head {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 5px;
+            min-height: 30px;
+            flex-wrap: nowrap;
+            min-width: 0;
+            flex-shrink: 0;
+            overflow: visible;
+            white-space: nowrap;
+            background: #292c32;
+            border-bottom: 1px solid #45484e;
+            user-select: none;
+        }
+
+        #${PANEL_ID} .fr-candidate-editor {
+            min-width: 160px;
+            max-width: none;
+            flex: 1 1 auto;
+            padding: 2px 6px;
+            border: 1px solid #555;
+            border-radius: 3px;
+            background: #101216;
+            color: #e8eaf0;
+            font: 12px/1.2 Arial, sans-serif;
+        }
+
+        #${PANEL_ID} .fr-discovery-sort-btn {
+            border-color: #6b7280;
+            background: #1e2430;
+            color: #c7d2fe;
+            min-width: 25px;
+            padding: 2px 5px;
+            font-size: 14px;
+        }
+
+        #${PANEL_ID} #fr-scan-status {
+            color: #aeb7c5;
+            font: 10px/1 Arial, sans-serif;
+            white-space: nowrap;
+            max-width: 220px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: help;
+        }
+
+        #${PANEL_ID} button,
+        #${PANEL_ID} select {
+            padding: 2px 6px;
+            border: 1px solid #555;
+            border-radius: 3px;
+            background: #101216;
+            color: #fff;
+            font: 11px/1 Arial, sans-serif;
+            cursor: pointer;
+        }
+
+        #${PANEL_ID} button:hover {
+            background: #363940;
+        }
+
+        #${PANEL_ID} .fr-regex-preview-row {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            padding: 4px 8px;
+            flex-shrink: 0;
+            background: #1c1e22;
+            border-bottom: 1px solid #45484e;
+        }
+
+        #${PANEL_ID} #fr-regex-preview {
+            flex: 1;
+            min-width: 0;
+            width: 100%;
+            padding: 3px 5px;
+            border: 1px solid #555;
+            border-radius: 3px;
+            background: #101216;
+            color: #ce9178;
+            font: 11px ui-monospace, monospace;
+        }
+
+        #${PANEL_ID}.fr-minimized .fr-regex-preview-row,
+        #${PANEL_ID}.fr-minimized #fr-template,
+        #${PANEL_ID}.fr-minimized #fr-discovery-sort,
+        #${PANEL_ID}.fr-minimized #fr-scan,
+        #${PANEL_ID}.fr-minimized #fr-empty,
+        #${PANEL_ID}.fr-minimized #fr-scan-status,
+        #${PANEL_ID}.fr-minimized #fr-tables,
+        #${PANEL_ID}.fr-minimized .fr-tabs {
+            display: none;
+        }
+
+        #${PANEL_ID} .fr-tabs {
+            display: flex;
+            gap: 2px;
+            flex: 0 0 auto;
+        }
+
+        #${PANEL_ID} .fr-tabs .fr-tab {
+            min-width: 22px;
+            padding: 3px 6px;
+            font-weight: bold;
+        }
+
+        #${PANEL_ID} .fr-tabs .fr-tab.active {
+            background: #35445a;
+            border-color: #8ab4f8;
+            color: #fff;
+        }
+
+        #${PANEL_ID} .fr-tab-panel {
+            display: flex;
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        #${PANEL_ID} .fr-tab-panel[hidden] {
+            display: none !important;
+        }
+
+        #${PANEL_ID} .fr-tab-panel > .fr-tablewrap {
+            flex: 1 1 auto;
+        }
+
+        #${PANEL_ID} .fr-hidden-panel {
+            gap: 4px;
+        }
+
+        #${PANEL_ID} .fr-hidden-column {
+            display: flex;
+            flex: 1 1 100%;
+            flex-direction: column;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        #${PANEL_ID} .fr-hidden-column .fr-tablewrap {
+            flex: 1 1 auto;
+        }
+
+        #${PANEL_ID} .fr-tables {
+            display: flex;
+            flex: 1 1 auto;
+            flex-direction: column;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+            gap: 3px;
+        }
+
+        #${PANEL_ID} .fr-tablewrap {
+            flex: 1 1 50%;
+            min-width: 0;
+            min-height: 0;
+            width: 100%;
+            overflow: auto;
+            background: #1c1e22;
+            scrollbar-gutter: stable;
+        }
+
+        #${PANEL_ID} .fr-table-heading {
+            flex: 0 0 auto;
+            padding: 2px 5px;
+            color: #aeb7c5;
+            background: #25282e;
+            font-size: 10px;
+            border-bottom: 1px solid #45484e;
+        }
+
+        #${PANEL_ID} table {
+            width: max-content;
+            min-width: 0;
+            table-layout: auto;
+            border-collapse: collapse;
+            border-spacing: 0;
+            font: 12px/1.15 Arial, sans-serif;
+        }
+
+        #${PANEL_ID} th,
+        #${PANEL_ID} td {
+            width: fit-content;
+            max-width: 360px;
+            padding: 2px 4px;
+            margin: 0;
+            overflow: hidden;
+            text-align: left;
+            border-bottom: 1px solid #2e3137;
+            vertical-align: middle;
+        }
+
+        #${PANEL_ID} th {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            background: #25282e;
+            color: #b8beca;
+            font-size: 11px;
+        }
+
+        #${PANEL_ID} tbody tr.fr-family-even {
+            background: #1c1e22;
+        }
+
+        #${PANEL_ID} tbody tr.fr-family-odd {
+            background: #252830;
+        }
+
+        #${PANEL_ID} th.fr-group-col,
+        #${PANEL_ID} td.fr-group-cell {
+            max-width: 200px;
+            width: 200px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #${PANEL_ID} .fr-replace-text button {
+            display: inline-block !important;
+            max-width: 280px !important;
+            white-space: nowrap !important;
+            vertical-align: middle;
+        }
+    `;
+
         document.head.appendChild(style);
     }
 
     function createPanel() {
         if (document.getElementById(PANEL_ID)) return;
+
         ensureStyle();
+
         const panel = document.createElement("div");
         panel.id = PANEL_ID;
-        panel.style.left = `${Math.max(0, state.settings.x)}px`;
-        panel.style.top = `${Math.max(0, state.settings.y)}px`;
-        if (state.settings.panelSize?.width) panel.style.width = `${state.settings.panelSize.width}px`;
-        if (state.settings.panelSize?.height) panel.style.height = `${state.settings.panelSize.height}px`;
+
+        const body = document.body;
+
+        const originalBodyMarginLeft = body.style.marginLeft;
+
+        const originalComputedMarginLeft = parseFloat(getComputedStyle(body).marginLeft) || 0;
+
+        let docked = false;
+        let resizeObserver = null;
+        let removalObserver = null;
+
+        const restorePageLayout = () => {
+            if (!docked) return;
+
+            docked = false;
+
+            body.style.marginLeft = originalBodyMarginLeft;
+        };
+
+        const dockPageLayout = () => {
+            if (!panel.isConnected || panel.classList.contains("fr-minimized")) {
+                restorePageLayout();
+                return;
+            }
+
+            const panelWidth = Math.ceil(panel.getBoundingClientRect().width);
+
+            if (!panelWidth) return;
+
+            docked = true;
+
+            body.style.marginLeft = `${originalComputedMarginLeft + panelWidth}px`;
+        };
+
+        panel._frDockPage = dockPageLayout;
+        panel._frRestorePage = restorePageLayout;
+
         panel.innerHTML = `
         <div class="fr-head">
             <input
@@ -2439,18 +3060,19 @@
             />
             <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
             <select id="fr-template" title="Template">
-                    ${TEMPLATES.map(
-                        (t) =>
-                            `<option value="${t}" ${t === state.settings.template ? "selected" : ""}>${{ Other: "Ot", Korean: "Kr", K2: "K2", Japanese: "Jp", "Japanese 2": "J2" }[t] || t.slice(0, 2)}</option>`
-                    ).join("")}
-                </select>
-            <button id="fr-discovery-sort" class="fr-discovery-sort-btn" type="button" aria-pressed="true" title="Discovery Sort">↕</button>
+                ${TEMPLATES.map(
+                    (t) =>
+                        `<option value="${t}" ${t === state.settings.template ? "selected" : ""}>${{ Other: "Ot", Korean: "Kr", K2: "K2", Japanese: "Jp", "Japanese 2": "J2" }[t] || t.slice(0, 2)}</option>`
+                ).join("")}
+            </select>
+            <button id="fr-discovery-sort" class="fr-discovery-sort-btn" type="button" aria-pressed="${state.settings.discoverySortActive !== false}" title="Discovery Sort">↕</button>
             <button id="fr-scan" title="Scan the page">🔍</button>
             <span id="fr-scan-status" title="Scan diagnostics">0 candidates</span>
             <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
         </div>
+
         <div class="fr-regex-preview-row">
             <input
                 id="fr-regex-preview"
@@ -2466,44 +3088,50 @@
                 <button type="button" class="fr-tab" data-tab="H" aria-selected="false">H</button>
             </div>
         </div>
+
         <div class="fr-tables" id="fr-tables">
             <div class="fr-tab-panel" id="fr-tab-C">
-            <div class="fr-tablewrap" id="fr-primary-wrap">
-                <div class="fr-table-heading">Candidates</div>
-                <table id="fr-table">
-                    <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
-                    <tbody id="fr-rows"></tbody>
-                </table>
+                <div class="fr-tablewrap" id="fr-primary-wrap">
+                    <div class="fr-table-heading">Candidates</div>
+                    <table id="fr-table">
+                        <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
+                        <tbody id="fr-rows"></tbody>
+                    </table>
+                </div>
             </div>
-            </div>
+
             <div class="fr-tab-panel" id="fr-tab-R" hidden>
-            <div class="fr-tablewrap" id="fr-secondary-wrap">
-                <div class="fr-table-heading">Chain, Output &amp; Duplicate Matches / Warnings</div>
-                <table id="fr-secondary-table">
-                    <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
-                    <tbody id="fr-secondary-rows"></tbody>
-                </table>
+                <div class="fr-tablewrap" id="fr-secondary-wrap">
+                    <div class="fr-table-heading">Chain, Output &amp; Duplicate Matches / Warnings</div>
+                    <table id="fr-secondary-table">
+                        <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>Rel</th><th>St</th></tr></thead>
+                        <tbody id="fr-secondary-rows"></tbody>
+                    </table>
+                </div>
             </div>
-            </div>
+
             <div class="fr-tab-panel fr-hidden-panel" id="fr-tab-H" hidden>
-                <div class="fr-hidden-column"><div class="fr-table-heading">Hidden phrases · occurrence count</div><div class="fr-tablewrap"><table><thead><tr><th>Phrase</th><th>Ct</th></tr></thead><tbody id="fr-hidden-rows"></tbody></table></div></div>
+                <div class="fr-hidden-column">
+                    <div class="fr-table-heading">Hidden phrases · occurrence count</div>
+                    <div class="fr-tablewrap">
+                        <table>
+                            <thead><tr><th>Phrase</th><th>Ct</th></tr></thead>
+                            <tbody id="fr-hidden-rows"></tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </div>
     `;
+
         document.body.appendChild(panel);
-        if (state.settings.minimized) panel.classList.add("fr-minimized");
-        const initialRect = panel.getBoundingClientRect();
-        const initialLeft = Math.min(Math.max(0, state.settings.x), Math.max(0, window.innerWidth - initialRect.width));
-        const initialTop = Math.min(
-            Math.max(0, state.settings.y),
-            Math.max(0, window.innerHeight - initialRect.height)
-        );
-        panel.style.left = `${initialLeft}px`;
-        panel.style.top = `${initialTop}px`;
-        state.settings.x = initialLeft;
-        state.settings.y = initialTop;
+
+        if (state.settings.minimized) {
+            panel.classList.add("fr-minimized");
+        }
 
         const editor = panel.querySelector("#fr-candidate-editor");
+
         editor.addEventListener("input", () => {
             if (state.selectedCandidateIdentity) {
                 updateCandidateEdit(state.selectedCandidateIdentity, editor.value);
@@ -2512,14 +3140,20 @@
         });
 
         const templateSelect = panel.querySelector("#fr-template");
+
         templateSelect.addEventListener("change", () => {
             state.settings.template = templateSelect.value;
             saveSettings();
             updateRegexPreview();
         });
 
-        panel.querySelector("#fr-discovery-sort").addEventListener("click", () => {
+        const discoverySortButton = panel.querySelector("#fr-discovery-sort");
+
+        discoverySortButton.addEventListener("click", () => {
             state.settings.discoverySortActive = state.settings.discoverySortActive === false;
+
+            discoverySortButton.setAttribute("aria-pressed", String(state.settings.discoverySortActive));
+
             saveSettings();
             renderRows();
         });
@@ -2527,11 +3161,13 @@
         panel.querySelectorAll(".fr-tab").forEach((button) =>
             button.addEventListener("click", () => {
                 state.activeTab = button.dataset.tab;
+
                 panel.querySelectorAll(".fr-tab").forEach((tab) => {
                     const active = tab === button;
                     tab.classList.toggle("active", active);
                     tab.setAttribute("aria-selected", active ? "true" : "false");
                 });
+
                 panel.querySelectorAll(".fr-tab-panel").forEach((content) => {
                     content.hidden = content.id !== `fr-tab-${state.activeTab}`;
                 });
@@ -2541,18 +3177,22 @@
         panel.querySelector("#fr-regex-preview-copy").addEventListener("click", async () => {
             const preview = document.getElementById("fr-regex-preview");
             const text = preview?.value || "";
+
             if (!text) return;
+
             try {
                 if (navigator.clipboard?.writeText) {
                     await navigator.clipboard.writeText(text);
                     return;
                 }
             } catch {}
+
             const area = document.createElement("textarea");
             area.value = text;
             area.style.position = "fixed";
             area.style.opacity = "0";
             document.body.appendChild(area);
+
             try {
                 area.select();
                 document.execCommand("copy");
@@ -2562,14 +3202,28 @@
         });
 
         const minimizeButton = panel.querySelector("#fr-minimize");
-        minimizeButton.textContent = state.settings.minimized ? "▢" : "−";
-        minimizeButton.title = state.settings.minimized ? "Restore panel" : "Minimize panel";
-        minimizeButton.addEventListener("click", () => {
-            const minimized = panel.classList.toggle("fr-minimized");
+
+        const updateMinimizeState = (minimized) => {
+            panel.classList.toggle("fr-minimized", minimized);
+
             state.settings.minimized = minimized;
             minimizeButton.textContent = minimized ? "▢" : "−";
             minimizeButton.title = minimized ? "Restore panel" : "Minimize panel";
+
+            if (minimized) {
+                restorePageLayout();
+            } else {
+                requestAnimationFrame(dockPageLayout);
+            }
+
             saveSettings();
+        };
+
+        minimizeButton.textContent = state.settings.minimized ? "▢" : "−";
+        minimizeButton.title = state.settings.minimized ? "Restore panel" : "Minimize panel";
+
+        minimizeButton.addEventListener("click", () => {
+            updateMinimizeState(!panel.classList.contains("fr-minimized"));
         });
 
         panel.querySelector("#fr-scan").addEventListener("click", runScan);
@@ -2580,6 +3234,7 @@
             state.currentCandidates = [];
             state.hiddenPhrases = [];
             state.expandedCandidateIdentities.clear();
+
             state.scanDiagnostics = {
                 textRuns: 0,
                 textCharacters: 0,
@@ -2590,81 +3245,61 @@
                 secondaryMatches: 0,
                 lastError: null
             };
+
             renderRows();
         });
 
-        panel.querySelector("#fr-close").addEventListener("click", () => {
+        const closePanel = () => {
             saveSettings();
-            dragController.abort();
-            if (state.dragController === dragController) state.dragController = null;
+            restorePageLayout();
+
+            if (resizeObserver) resizeObserver.disconnect();
+            if (removalObserver) removalObserver.disconnect();
+
+            window.removeEventListener("resize", handleWindowResize);
             panel.remove();
+        };
+
+        panel.querySelector("#fr-close").addEventListener("click", closePanel);
+
+        const handleWindowResize = () => {
+            if (!panel.classList.contains("fr-minimized")) {
+                requestAnimationFrame(dockPageLayout);
+            }
+        };
+
+        window.addEventListener("resize", handleWindowResize);
+
+        if (typeof ResizeObserver === "function") {
+            resizeObserver = new ResizeObserver(() => {
+                if (!panel.classList.contains("fr-minimized")) {
+                    dockPageLayout();
+                }
+            });
+
+            resizeObserver.observe(panel);
+        }
+
+        // Also restore the page if the panel is removed by the menu command.
+        removalObserver = new MutationObserver(() => {
+            if (!panel.isConnected) {
+                restorePageLayout();
+
+                if (resizeObserver) resizeObserver.disconnect();
+
+                window.removeEventListener("resize", handleWindowResize);
+                removalObserver.disconnect();
+            }
         });
 
-        const header = panel.querySelector(".fr-head");
-        if (state.dragController) state.dragController.abort();
-        const dragController = new AbortController();
-        state.dragController = dragController;
-        let dragging = false;
-        let offsetX = 0;
-        let offsetY = 0;
-
-        header.addEventListener("mousedown", (event) => {
-            if (event.target.closest("button, input, select, label")) return;
-            dragging = true;
-            const rect = panel.getBoundingClientRect();
-            offsetX = event.clientX - rect.left;
-            offsetY = event.clientY - rect.top;
-            document.body.style.userSelect = "none";
-        });
-
-        document.addEventListener(
-            "mousemove",
-            (event) => {
-                if (!dragging) return;
-                const maxX = Math.max(0, window.innerWidth - panel.offsetWidth);
-                const maxY = Math.max(0, window.innerHeight - panel.offsetHeight);
-                const left = Math.min(maxX, Math.max(0, event.clientX - offsetX));
-                const top = Math.min(maxY, Math.max(0, event.clientY - offsetY));
-                panel.style.left = `${left}px`;
-                panel.style.top = `${top}px`;
-                state.settings.x = left;
-                state.settings.y = top;
-            },
-            { signal: dragController.signal }
-        );
-
-        document.addEventListener(
-            "mouseup",
-            () => {
-                if (!dragging) return;
-                dragging = false;
-                document.body.style.userSelect = "";
-                saveSettings();
-            },
-            { signal: dragController.signal }
-        );
-
-        let resizingPanel = false;
-        panel.addEventListener(
-            "pointerdown",
-            (event) => {
-                const rect = panel.getBoundingClientRect();
-                resizingPanel = event.clientX >= rect.right - 22 && event.clientY >= rect.bottom - 22;
-            },
-            { signal: dragController.signal }
-        );
-        document.addEventListener(
-            "pointerup",
-            () => {
-                if (!resizingPanel) return;
-                resizingPanel = false;
-                state.settings.panelSize = { width: panel.offsetWidth, height: panel.offsetHeight };
-                saveSettings();
-            },
-            { signal: dragController.signal }
-        );
+        removalObserver.observe(document.body, { childList: true });
 
         updateRegexPreview();
+
+        if (!state.settings.minimized) {
+            requestAnimationFrame(dockPageLayout);
+        }
+
         runScan();
     }
 
@@ -2673,8 +3308,6 @@
             const existing = document.getElementById(PANEL_ID);
             if (existing) {
                 saveSettings();
-                if (state.dragController) state.dragController.abort();
-                state.dragController = null;
                 existing.remove();
             } else {
                 createPanel();
