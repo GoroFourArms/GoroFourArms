@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.1.18
-// @description  Proper-noun discovery, candidate scanning, and FoxReplace rule matching.
+// @version      1.3.1
+// @description  Proper-noun occurrence scanning, leading word filtering, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -107,28 +107,124 @@
         "Sgt"
     ]);
     const TEMPLATES = ["Other", "Korean", "K2", "Japanese", "Japanese 2"];
+    const CONNECTOR_TOKEN_PATTERN = /^(?:the|of|&)$/;
+    // Capitalized high-frequency words are filtered only at the left edge.
+    // Lowercase connectors inside names (e.g. "Lord of the Rings") are untouched.
+    const WORD_FILTER = new Set([
+        "After",
+        "Ah",
+        "All",
+        "Am",
+        "An",
+        "And",
+        "Are",
+        "As",
+        "At",
+        "Because",
+        "But",
+        "Chapter",
+        "Did",
+        "Do",
+        "During",
+        "Even",
+        "Following",
+        "For",
+        "He",
+        "Her",
+        "His",
+        "How",
+        "However",
+        "I",
+        "If",
+        "In",
+        "Is",
+        "It",
+        "Just",
+        "Many",
+        "Moreover",
+        "My",
+        "No",
+        "Not",
+        "Now",
+        "Oh",
+        "On",
+        "Once",
+        "Our",
+        "She",
+        "Since",
+        "So",
+        "Somehow",
+        "Soon",
+        "Still",
+        "Thank",
+        "That",
+        "Then",
+        "There",
+        "Therefore",
+        "These",
+        "They",
+        "This",
+        "Those",
+        "To",
+        "Tsk",
+        "Under",
+        "Unexpectedly",
+        "Was",
+        "We",
+        "Well",
+        "What",
+        "When",
+        "Who",
+        "Why",
+        "With",
+        "Yeah",
+        "Yes",
+        "You"
+    ]);
+
+    function filterLeadingWords(tokens) {
+        let first = 0;
+
+        // Pass 1: Remove consecutive leading filter words.
+        while (first < tokens.length && WORD_FILTER.has(tokens[first])) {
+            first++;
+        }
+
+        // Pass 2: Remove connectors exposed by pass 1.
+        while (first < tokens.length && isConnectorToken(tokens[first])) {
+            first++;
+        }
+
+        return tokens.slice(first);
+    }
+    const ESCAPED_ABBREVIATIONS = [...ABBREVIATIONS]
+        .sort((a, b) => b.length - a.length)
+        .map((abbr) => abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("|");
+    const CAPITALIZED_TOKEN_PATTERN = String.raw`(?:(?:${ESCAPED_ABBREVIATIONS})\.(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|(?:${ESCAPED_ABBREVIATIONS})(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|[A-Z](?:\.[A-Z]){1,}\.|[A-Z]\.|[A-Z]{2,}|[A-ZÀ-ÖØ-ÞĀ-Ž][A-Za-zà-öø-ÿā-ž0-9'’-]*)`;
+
+    function isConnectorToken(token) {
+        return CONNECTOR_TOKEN_PATTERN.test(String(token || "").trim());
+    }
+
+    function isCapitalizedNameToken(token) {
+        return /^(?:[A-ZÀ-ÖØ-ÞĀ-Ž][A-Za-zà-öø-ÿā-ž0-9'’-]*|[A-Z]{2,}|[A-Z](?:\.[A-Z]){1,}\.|[A-Z]\.)$/.test(token);
+    }
 
     // Centralized mutable state: algorithms and UI read/write the same explicit state object.
     const state = {
         settings: loadSettings(),
         currentCandidates: [],
         accumulatedOccurrences: [],
-        accumulatedCandidateOccurrences: [],
         isScanning: false,
         foxReplaceDatabase: loadFoxReplaceDatabase(),
         pageMatchedFoxReplaceRules: [],
         foxReplaceFilePicker: null,
         expandedCandidateIdentities: new Set(),
         selectedCandidateIdentity: null,
-        scanDiagnostics: {
-            textRuns: 0,
-            textCharacters: 0,
-            newOccurrences: 0,
-            totalOccurrences: 0,
-            candidates: 0,
-            directMatches: 0,
-            lastError: null
-        }
+        removedPhrases: [],
+        baseRemovedPhrases: [],
+        extractionRemovedPhrases: []
     };
     const scannedNodeIds = new WeakMap();
     let nextScannedNodeId = 1;
@@ -158,9 +254,7 @@
                     return parseStoredValue(value);
                 }
             }
-        } catch (error) {
-            console.warn(`[WNC] Could not read ${key} from userscript storage:`, error);
-        }
+        } catch (error) {}
 
         try {
             return parseStoredValue(localStorage.getItem(key));
@@ -218,12 +312,8 @@
         if (typeof GM_setValue === "function") {
             for (const [key, value] of writes) {
                 try {
-                    Promise.resolve(GM_setValue(key, value)).catch((error) => {
-                        console.warn(`[WNC] Settings save failed for ${key}:`, error);
-                    });
-                } catch (error) {
-                    console.warn(`[WNC] Settings save failed for ${key}:`, error);
-                }
+                    Promise.resolve(GM_setValue(key, value)).catch((error) => {});
+                } catch (error) {}
             }
 
             return;
@@ -233,9 +323,7 @@
             for (const [key, value] of writes) {
                 localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
             }
-        } catch (error) {
-            console.warn("[WNC] Settings save failed:", error);
-        }
+        } catch (error) {}
     }
 
     // ---------------------------------------------------------------------
@@ -390,7 +478,6 @@
         try {
             return validateFoxReplaceJSON(stored);
         } catch (error) {
-            console.warn("[WNC] FoxReplace database could not be normalized:", error);
             return createEmptyFoxReplaceDatabase();
         }
     }
@@ -478,7 +565,6 @@
                 );
             } catch (error) {
                 alert(`FoxReplace import failed: ${error.message}`);
-                console.error("[WNC] FoxReplace import failed:", error);
             } finally {
                 cleanup();
             }
@@ -490,7 +576,6 @@
             picker.click();
         } catch (error) {
             cleanup();
-            console.error("[WNC] Could not open FoxReplace file picker:", error);
             alert("Could not open the FoxReplace file picker.");
         }
     }
@@ -658,52 +743,16 @@
     }
 
     // ---------------------------------------------------------------------
-    // 1. Occurrence scanning and candidate generation (candidate scan + remaining sentence starts)
+    // Occurrence extraction. Every accepted occurrence becomes a candidate.
     // ---------------------------------------------------------------------
-    function isSentenceStartPosition(text, startPos) {
-        let i = startPos - 1;
-
-        while (i >= 0 && /[—–\- \t\r\n"'“”‘’([{<]/.test(text[i])) {
-            if (text[i] === "\n" || text[i] === "\r") return true;
-            i--;
-        }
-
-        if (i < 0) return true;
-
-        const ch = text[i];
-
-        if (ch === ":" || ch === "\n" || ch === "\r") return true;
-        if (ch === "!" || ch === "?" || ch === "…") return true;
-
-        if (ch === ".") {
-            if (i >= 2 && text.slice(i - 2, i + 1) === "...") return true;
-
-            const prevWordMatch = text.slice(0, i).match(/([A-Za-zÀ-ÖØ-öø-ÿĀ-ž]+)$/);
-
-            if (prevWordMatch) {
-                const prevWord = prevWordMatch[1];
-                if (ABBREVIATIONS.has(prevWord) || /^[A-Z]$/.test(prevWord)) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        return false;
-    }
-
-    function extractOccurrences(text, sourceNode = null, options = {}) {
+    function extractOccurrences(text, sourceNode = null) {
         const occurrences = [];
-        const diagnostics = options.diagnostics || null;
         const snapshot = String(text || "");
-        const abbreviationPattern = [...ABBREVIATIONS]
-            .sort((a, b) => b.length - a.length)
-            .map((abbr) => abbr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-            .join("|");
-        const tokenPattern = String.raw`(?:(?:${abbreviationPattern})\.(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|(?:${abbreviationPattern})(?![A-Za-zÀ-ÖØ-öø-ÿĀ-ž])|[A-Z](?:\.[A-Z]){1,}\.|[A-Z]\.|[A-Z]{2,}|[A-ZÀ-ÖØ-ÞĀ-Ž][A-Za-zà-öø-ÿā-ž0-9'’-]*)`;
         const connectorPattern = String.raw`(?:of|the|&)`;
-        const regex = new RegExp(`(${tokenPattern}(?:[ \t]+(?:${connectorPattern}[ \t]+)*${tokenPattern})*)`, "g");
+        const regex = new RegExp(
+            `(${CAPITALIZED_TOKEN_PATTERN}(?:[ \t]+(?:${connectorPattern}[ \t]+)*${CAPITALIZED_TOKEN_PATTERN})*)`,
+            "g"
+        );
         let match;
 
         while ((match = regex.exec(snapshot)) !== null) {
@@ -738,23 +787,69 @@
                     sourceNode,
                     startPos,
                     endPos,
-                    atSentenceStart: isSentenceStartPosition(snapshot, startPos),
                     accepted: rejectionReason === null,
                     rejectionReason,
                     textSnapshot: snapshot
                 };
                 if (occurrence.accepted) occurrences.push(occurrence);
-                if (diagnostics) diagnostics.push(occurrence);
                 retained = [];
             };
 
-            for (const tokenMatch of tokenMatches) {
+            for (let tokenIndex = 0; tokenIndex < tokenMatches.length; tokenIndex++) {
+                const tokenMatch = tokenMatches[tokenIndex];
                 const token = tokenMatch[0];
                 if (isContraction(token)) {
                     flushRetained();
                     continue;
                 }
-                retained.push({ token, offset: tokenMatch.index });
+                // the/of/& are connectors, never name tokens. Preserve their
+                // spelling inside a phrase only when capitalized name tokens
+                // exist on both sides; otherwise discard the connector.
+                if (/^(?:the|of|&)$/.test(token)) {
+                    // Treat consecutive connectors as one run. This preserves
+                    // phrases such as "Lord of the Rings".
+                    let connectorEnd = tokenIndex;
+                    while (
+                        connectorEnd + 1 < tokenMatches.length &&
+                        /^(?:the|of|&)$/.test(tokenMatches[connectorEnd + 1][0])
+                    ) {
+                        connectorEnd++;
+                    }
+
+                    const nextToken = tokenMatches[connectorEnd + 1]?.[0] || "";
+                    const keepConnectors = retained.length > 0 && isCapitalizedNameToken(nextToken);
+
+                    if (keepConnectors) {
+                        for (let index = tokenIndex; index <= connectorEnd; index++) {
+                            retained.push({
+                                token: tokenMatches[index][0],
+                                offset: tokenMatches[index].index,
+                                connector: true
+                            });
+                        }
+                    } else {
+                        const connectorWords = tokenMatches.slice(tokenIndex, connectorEnd + 1).map((item) => item[0]);
+                        const connectorContext = [...retained.map((item) => item.token), ...connectorWords, nextToken]
+                            .filter(Boolean)
+                            .join(" ");
+                        state.extractionRemovedPhrases.push({
+                            phrase: connectorContext,
+                            count: 1,
+                            reason: "Connector is not between name tokens",
+                            stage: "Connector",
+                            reassignedTo:
+                                [...retained.map((item) => item.token), nextToken].filter(Boolean).join(" ") || null
+                        });
+                        flushRetained();
+                    }
+
+                    tokenIndex = connectorEnd;
+                    continue;
+                }
+                retained.push({
+                    token,
+                    offset: tokenMatch.index
+                });
             }
             flushRetained();
         }
@@ -805,28 +900,11 @@
     }
 
     function extractRunOccurrences(run) {
-        const runOccurrences = extractOccurrences(run.text, null);
+        const runOccurrences = extractOccurrences(run.text);
         return runOccurrences.map((occurrence) => ({
             ...mapOccurrenceToSourceSegments(occurrence, run),
             sourceNodes: run.segments.map((segment) => segment.node)
         }));
-    }
-
-    // Candidate scan: discover the name portion after a sentence's first
-    // capitalized word (e.g. "If Terry Khan" -> candidate "Terry Khan").
-    // The full occurrence scan remains separate and retains "If Terry Khan"
-    // so subtraction can identify it as a sentence-start leftover.
-    function extractRunCandidateOccurrences(run) {
-        // Candidate scan contains only non-sentence-start occurrences.
-        // Sentence-start occurrences are intentionally left for the full-scan
-        // subtraction stage and are processed only after that subtraction.
-        const scanned = extractOccurrences(run.text, null);
-        return scanned
-            .filter((occurrence) => occurrence.atSentenceStart !== true)
-            .map((occurrence) => ({
-                ...mapOccurrenceToSourceSegments(occurrence, run),
-                sourceNodes: run.segments.map((segment) => segment.node)
-            }));
     }
 
     function normalizeNameIdentity(phrase) {
@@ -864,8 +942,6 @@
         const candidatesByKey = new Map();
 
         for (const occurrence of occurrences || []) {
-            if (occurrence?.atSentenceStart) continue;
-
             const tokens = String(occurrence?.phrase || "")
                 .trim()
                 .split(/\s+/)
@@ -1014,18 +1090,23 @@
     // 2. Candidate processing
     // ---------------------------------------------------------------------
     function getCandidateTokens(phrase) {
-        return String(phrase || "")
-            .normalize("NFKC")
-            .trim()
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((token) =>
-                token
-                    .toLocaleLowerCase()
-                    .replace(/[‐‑‒–—]/g, "-")
-                    .replace(/\.+$/, "")
-                    .replace(/-/g, "")
-            );
+        return (
+            String(phrase || "")
+                .normalize("NFKC")
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                // Check connector spelling before lowercasing so capitalized
+                // words such as "The" and "Of" remain ordinary name tokens.
+                .filter((token) => !/^(?:the|of|&)$/.test(token))
+                .map((token) =>
+                    token
+                        .toLocaleLowerCase()
+                        .replace(/[‐‑‒–—]/g, "-")
+                        .replace(/\.+$/, "")
+                        .replace(/-/g, "")
+                )
+        );
     }
 
     function containsTokenSequence(container, sequence) {
@@ -1056,527 +1137,234 @@
         return false;
     }
 
-    function mergeCandidateRecords(target, source) {
-        if (!target || !source || target === source) return target;
-
-        // A physical text occurrence may be represented by different objects
-        // after rescans. Prefer its stable scanKey; retain object identity only
-        // as a fallback for records created before scanKey was assigned.
-        const occurrencesByKey = new Map();
-        for (const occurrence of [...(target.sourceOccurrences || []), ...(source.sourceOccurrences || [])]) {
-            if (!occurrence) continue;
-            const hasSourceIdentity =
-                (occurrence.sourceSegments || []).length > 0 ||
-                (occurrence.sourceNodes || []).length > 0 ||
-                !!occurrence.sourceNode;
-            const key = occurrence.scanKey || (hasSourceIdentity ? getOccurrenceScanKey(occurrence) : occurrence);
-            if (!occurrencesByKey.has(key)) occurrencesByKey.set(key, occurrence);
-        }
-
-        target.sourceOccurrences = [...occurrencesByKey.values()];
-
-        target.nonSentenceStartCount = 0;
-        target.sentenceStartCount = 0;
-
-        for (const occurrence of target.sourceOccurrences) {
-            if (occurrence?.atSentenceStart) {
-                target.sentenceStartCount++;
-            } else {
-                target.nonSentenceStartCount++;
-            }
-        }
-
-        target.phraseCount = target.sourceOccurrences.length;
-        target.occurrences = target.phraseCount;
-        target.maxTokenCount = target.phraseCount;
-        target.sortedTokenCounts = [target.phraseCount];
-        target.tokenCountsStr = String(target.phraseCount);
-
-        const positions = [target.firstPos, source.firstPos].filter(
-            (position) => Number.isFinite(position) && position >= 0
-        );
-
-        if (positions.length) {
-            target.firstPos = Math.min(...positions);
-        }
-
-        return target;
-    }
-
-    function resolveCandidateBridges(candidates) {
-        if (!Array.isArray(candidates) || !candidates.length) return [];
-
-        const getCount = (candidate) => Number(candidate.phraseCount ?? candidate.occurrences ?? 0);
-        if (candidates.length < 2) return candidates;
-        const tokens = candidates.map((candidate) => getCandidateTokens(candidate.phrase));
-        const assigned = new Set();
-        const mergedRecords = [];
-
-        const mergeMembers = (indices, phrase) => {
-            const uniqueIndices = [...new Set(indices)].filter((index) => !assigned.has(index));
-            if (uniqueIndices.length < 2) return null;
-
-            const members = uniqueIndices.map((index) => candidates[index]);
-            const merged = {
-                ...members[0],
-                sourceOccurrences: [...(members[0].sourceOccurrences || [])]
-            };
-            for (let index = 1; index < members.length; index++) {
-                mergeCandidateRecords(merged, members[index]);
-            }
-
-            if (phrase) merged.phrase = phrase;
-            else {
-                const longest = [...members].sort(
-                    (a, b) =>
-                        getCandidateTokens(b.phrase).length - getCandidateTokens(a.phrase).length ||
-                        getCount(b) - getCount(a) ||
-                        a.phrase.localeCompare(b.phrase)
-                )[0];
-                merged.phrase = longest.phrase;
-            }
-            merged.normalizedTokens = merged.phrase.split(/\s+/).filter(Boolean);
-            merged.identity = normalizeNameIdentity(merged.phrase);
-            merged.identityKey = merged.identity;
-            mergedRecords.push(merged);
-            uniqueIndices.forEach((index) => assigned.add(index));
-            return merged;
-        };
-
-        // Variants with the same title/head and the same right-token anchor
-        // can merge ("Ms So-hee" + "Ms Jo So-hee"). A different title such
-        // as "Actress Jo So-hee" remains a separate Discovery relationship.
-        const headTailGroups = new Map();
-        for (let index = 0; index < candidates.length; index++) {
-            if (tokens[index].length < 2) continue;
-            const key = `${tokens[index][0]}\u001f${tokens[index][tokens[index].length - 1]}`;
-            if (!headTailGroups.has(key)) headTailGroups.set(key, []);
-            headTailGroups.get(key).push(index);
-        }
-        for (const indices of headTailGroups.values()) {
-            if (indices.length < 2) continue;
-            const available = indices.filter((index) => !assigned.has(index));
-            if (available.length > 1) mergeMembers(available);
-        }
-
-        // A two-fragment bridge can establish a complete name. For example,
-        // "Manager Park" + "Park Jin", supported by "Manager Jin", yields
-        // "Manager Park Jin". A competing anchor such as "Jin Seo" makes
-        // that construction ambiguous and therefore prevents the merge.
-        const compositions = [];
-        for (let left = 0; left < candidates.length; left++) {
-            if (tokens[left].length < 2) continue;
-            for (let right = 0; right < candidates.length; right++) {
-                if (left === right || tokens[right].length < 2) continue;
-                if (tokens[left][tokens[left].length - 1] !== tokens[right][0]) continue;
-
-                const composedTokens = [...tokens[left], ...tokens[right].slice(1)];
-                if (composedTokens.length < 3) continue;
-                const displayLeft = String(candidates[left].phrase).trim().split(/\s+/);
-                const displayRight = String(candidates[right].phrase).trim().split(/\s+/);
-                const composedPhrase = [...displayLeft, ...displayRight.slice(1)].join(" ");
-
-                const bridgeIndices = [];
-                for (let bridge = 0; bridge < candidates.length; bridge++) {
-                    if (bridge === left || bridge === right) continue;
-                    const bridgeTokens = tokens[bridge];
-                    const containsBothFragments =
-                        containsTokenSequence(bridgeTokens, tokens[left]) &&
-                        containsTokenSequence(bridgeTokens, tokens[right]);
-                    const matchesCompositionAnchors =
-                        bridgeTokens.length >= 2 &&
-                        bridgeTokens[0] === tokens[left][0] &&
-                        bridgeTokens[bridgeTokens.length - 1] === tokens[right][tokens[right].length - 1];
-                    if (containsBothFragments || matchesCompositionAnchors) {
-                        bridgeIndices.push(bridge);
-                    }
-                }
-                if (!bridgeIndices.length) continue;
-
-                const competingAnchors = candidates.some(
-                    (candidate, index) =>
-                        index !== left &&
-                        index !== right &&
-                        tokens[index].length > 1 &&
-                        tokens[index][0] === tokens[right][tokens[right].length - 1]
-                );
-                const competingDestinations = candidates.some(
-                    (candidate, index) =>
-                        index !== left &&
-                        index !== right &&
-                        !bridgeIndices.includes(index) &&
-                        tokens[index].length > tokens[left].length &&
-                        containsTokenSequence(tokens[index], tokens[left]) &&
-                        tokens[index][tokens[index].length - 1] !== tokens[right][tokens[right].length - 1]
-                );
-                if (competingAnchors || competingDestinations) continue;
-
-                compositions.push({ left, right, bridgeIndices, phrase: composedPhrase });
-            }
-        }
-
-        // Apply only unique fragment compositions.
-        const compositionByPair = new Map();
-        for (const composition of compositions) {
-            const key = `${composition.left}:${composition.right}`;
-            compositionByPair.set(key, composition);
-        }
-        for (const composition of compositionByPair.values()) {
-            if (assigned.has(composition.left) || assigned.has(composition.right)) continue;
-            const competingCompositions = compositions.filter(
-                (item) => item.left === composition.left || item.right === composition.right
-            );
-            if (competingCompositions.length !== 1) continue;
-
-            const composedTokens = getCandidateTokens(composition.phrase);
-            const included = candidates
-                .map((candidate, index) => index)
-                .filter((index) => containsTokenSequence(composedTokens, tokens[index]));
-            included.push(...composition.bridgeIndices);
-            mergeMembers(included, composition.phrase);
-        }
-
-        // Resolve ordinary containment by its unique maximal destination.
-        // If a shorter candidate fits two unrelated maximal candidates, it is
-        // ambiguous and remains available for Discovery grouping.
-        const remaining = candidates.map((_, index) => index).filter((index) => !assigned.has(index));
-        const childrenByParent = new Map();
-        for (const childIndex of remaining) {
-            const childTokens = tokens[childIndex];
-            const containers = remaining.filter(
-                (parentIndex) =>
-                    parentIndex !== childIndex &&
-                    tokens[parentIndex].length > childTokens.length &&
-                    containsTokenSequence(tokens[parentIndex], childTokens)
-            );
-            if (!containers.length) continue;
-
-            const maximalContainers = containers.filter(
-                (possibleParent) =>
-                    !containers.some(
-                        (otherParent) =>
-                            otherParent !== possibleParent &&
-                            tokens[otherParent].length > tokens[possibleParent].length &&
-                            containsTokenSequence(tokens[otherParent], tokens[possibleParent])
-                    )
-            );
-            if (maximalContainers.length !== 1) continue;
-            const parentIndex = maximalContainers[0];
-            if (!childrenByParent.has(parentIndex)) childrenByParent.set(parentIndex, []);
-            childrenByParent.get(parentIndex).push(childIndex);
-        }
-
-        for (const [parentIndex, childIndices] of childrenByParent) {
-            if (assigned.has(parentIndex)) continue;
-            const members = [parentIndex, ...childIndices].filter((index) => !assigned.has(index));
-            if (members.length > 1) mergeMembers(members);
-        }
-
-        const output = [];
-        for (let index = 0; index < candidates.length; index++) {
-            if (!assigned.has(index)) output.push(candidates[index]);
-        }
-        output.push(...mergedRecords);
-
-        logAction("candidate-bridges:resolved", {
-            input: candidates.length,
-            merged: mergedRecords.map((candidate) => candidate.phrase),
-            retained: output
-                .filter((candidate) => !mergedRecords.includes(candidate))
-                .map((candidate) => candidate.phrase)
+    function recordRemovedPhrase(removedPhrases, phrase, count, reason, stage, reassignedTo = null) {
+        if (!phrase) return;
+        removedPhrases.push({
+            phrase: String(phrase),
+            count: Number(count || 0),
+            reason: String(reason),
+            stage: String(stage),
+            reassignedTo: reassignedTo ? String(reassignedTo) : null
         });
-
-        return output;
     }
 
-    function processCandidates(candidateOccurrences, occurrences) {
-        const phraseMap = new Map();
-        const isUsableOccurrence = (occurrence) => {
+    function deduplicateOccurrences(occurrences, recordRemoval) {
+        const unique = new Map();
+        for (const occurrence of occurrences || []) {
             const tokens = String(occurrence?.phrase || "")
                 .split(/\s+/)
                 .filter(Boolean);
-            return tokens.length > 0 && tokens.every((token) => !isContraction(token));
-        };
-        const deduplicate = (items) => {
-            const result = new Map();
-            for (const occurrence of items || []) {
-                if (!occurrence || !isUsableOccurrence(occurrence)) continue;
-                const key = occurrence.scanKey || getOccurrenceScanKey(occurrence);
-                if (!result.has(key)) result.set(key, occurrence);
+            if (!occurrence || !tokens.length || tokens.some((token) => isContraction(token))) continue;
+            const key = occurrence.scanKey || getOccurrenceScanKey(occurrence);
+            if (unique.has(key)) {
+                recordRemoval(occurrence.phrase, 1, "Duplicate occurrence", "Occurrence deduplication");
+                continue;
             }
-            return [...result.values()];
-        };
+            unique.set(key, occurrence);
+        }
+        return [...unique.values()];
+    }
 
-        // 1-3. The visible-text extraction and both scans are completed by
-        // runScan(): candidate scan first, then the full occurrence scan.
-        const candidateSource = deduplicate(candidateOccurrences);
-        const occurrenceSource = deduplicate(occurrences);
+    function prepareCandidateOccurrences(occurrences, knownTokens, hyphenatedNameAliases) {
+        return occurrences
+            .map((occurrence) => {
+                const original = String(occurrence.phrase || "").trim();
+                const originalTokens = original.split(/\s+/).filter(Boolean);
+                const rawTokens = filterLeadingWords(originalTokens);
+                const normalizedTokens = normalizeHyphenatedNameForms(
+                    rawTokens.map((token) => normalizeToken(token, knownTokens)),
+                    hyphenatedNameAliases
+                );
+                return {
+                    occurrence,
+                    original,
+                    rawTokens,
+                    removedLeadingWords: rawTokens.length !== originalTokens.length,
+                    phrase: normalizedTokens.join(" ")
+                };
+            })
+            .filter((item) => /[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(item.original));
+    }
 
-        // 4. Normalize both scans before comparing them. The normalization
-        // vocabulary and compound aliases are learned from the complete scan
-        // pair so plural, possessive, and hyphen variants share identities.
-        const normalizationEvidence = [...candidateSource, ...occurrenceSource];
-        const knownTokens = buildKnownTokens(normalizationEvidence);
-        const hyphenatedNameAliases = buildHyphenatedNameAliases(normalizationEvidence, knownTokens);
-        const prepareOccurrences = (items) =>
-            items
-                .map((occurrence) => {
-                    const original = String(occurrence.phrase || "").trim();
-                    const tokens = original
-                        .split(/\s+/)
-                        .filter(Boolean)
-                        .map((token) => normalizeToken(token, knownTokens));
-                    const normalizedTokens = normalizeHyphenatedNameForms(tokens, hyphenatedNameAliases);
-                    return {
-                        occurrence,
-                        original,
-                        phrase: normalizedTokens.join(" "),
-                        tokens: normalizedTokens,
-                        normalizedIdentity: normalizeNameIdentity(normalizedTokens.join(" "))
-                    };
-                })
-                .filter((item) => item.phrase && /[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(item.original));
-
-        const candidatePrepared = prepareOccurrences(candidateSource);
-        const occurrencePrepared = prepareOccurrences(occurrenceSource);
-        const getPhysicalOccurrenceKey = (occurrence) => {
-            const segments = occurrence?.sourceSegments || [];
-            if (segments.length) {
-                return segments
-                    .map((segment) => `${getScannedNodeId(segment.sourceNode)}:${segment.startPos}-${segment.endPos}`)
-                    .join("|");
-            }
-            return (occurrence?.sourceNodes || []).map(getScannedNodeId).join("|");
-        };
-        const candidateKeys = new Set(
-            candidatePrepared.map(
-                (item) => `${getPhysicalOccurrenceKey(item.occurrence)}\u001f${item.normalizedIdentity}`
-            )
+    function addCandidateOccurrence(phraseMap, phrase, normalizedTokens, occurrence) {
+        const identity = normalizeNameIdentity(phrase);
+        if (!identity) return;
+        if (!phraseMap.has(identity)) {
+            phraseMap.set(identity, {
+                identity,
+                identityKey: identity,
+                phrase,
+                // Connectors are display-only; they are not name tokens.
+                normalizedTokens: normalizedTokens.filter((token) => !isConnectorToken(token)),
+                sourceOccurrences: [],
+                firstPos: occurrence?.position ?? occurrence?.startPos ?? 0
+            });
+        }
+        const candidate = phraseMap.get(identity);
+        const occurrenceKey = occurrence?.scanKey || getOccurrenceScanKey(occurrence);
+        const alreadyAdded = candidate.sourceOccurrences.some(
+            (existing) => (existing?.scanKey || getOccurrenceScanKey(existing)) === occurrenceKey
         );
-
-        // 5. Subtract normalized candidate occurrences from normalized full
-        // occurrences. The remaining records are sentence-start leftovers.
-        const sentenceStartPrepared = occurrencePrepared.filter(
-            (item) => !candidateKeys.has(`${getPhysicalOccurrenceKey(item.occurrence)}\u001f${item.normalizedIdentity}`)
+        if (!alreadyAdded && occurrence) {
+            candidate.sourceOccurrences.push(occurrence);
+        }
+        candidate.firstPos = Math.min(
+            candidate.firstPos ?? Infinity,
+            occurrence?.position ?? occurrence?.startPos ?? Infinity
         );
+    }
 
-        logAction("candidate-scan:normalized-subtraction", {
-            candidateOccurrences: candidatePrepared.length,
-            allOccurrences: occurrencePrepared.length,
-            sentenceStartLeftovers: sentenceStartPrepared.length
-        });
-
-        const addCandidateOccurrence = (phrase, occurrence, isSentenceStart) => {
-            const identity = normalizeNameIdentity(phrase);
-            if (!identity) return;
-            if (!phraseMap.has(identity)) {
-                phraseMap.set(identity, {
-                    identity,
-                    identityKey: identity,
-                    phrase,
-                    normalizedTokens: phrase.split(/\s+/).filter(Boolean),
-                    sourceOccurrences: [],
-                    nonSentenceStartCount: 0,
-                    sentenceStartCount: 0,
-                    firstPos: occurrence?.position ?? occurrence?.startPos ?? 0
-                });
-            }
-            const candidate = phraseMap.get(identity);
-            const occurrenceKey = occurrence?.scanKey || getOccurrenceScanKey(occurrence);
-            const alreadyAdded = candidate.sourceOccurrences.some(
-                (existing) => (existing?.scanKey || getOccurrenceScanKey(existing)) === occurrenceKey
-            );
-            if (!alreadyAdded && occurrence) {
-                candidate.sourceOccurrences.push(occurrence);
-                if (isSentenceStart) candidate.sentenceStartCount++;
-                else candidate.nonSentenceStartCount++;
-            }
-            candidate.firstPos = Math.min(
-                candidate.firstPos ?? Infinity,
-                occurrence?.position ?? occurrence?.startPos ?? Infinity
-            );
-        };
-
-        // Establish candidates from the normalized candidate scan.
-        for (const item of candidatePrepared) {
-            addCandidateOccurrence(item.phrase, item.occurrence, false);
-        }
-
-        // 6. Process only the full-scan leftovers as sentence starts.
-        const established = [...phraseMap.values()];
-        const safeWords = new Set();
-        const safeWordKey = (word) => normalizeNameIdentity(word);
-        const inherentlyCapitalizedPronouns = new Set(["i", "i'm", "ill", "i'll", "ive", "i've", "id", "i'd"]);
-        const connectorWords = new Set([
-            "a",
-            "an",
-            "the",
-            "and",
-            "or",
-            "but",
-            "nor",
-            "for",
-            "so",
-            "yet",
-            "as",
-            "at",
-            "by",
-            "from",
-            "in",
-            "into",
-            "of",
-            "off",
-            "on",
-            "onto",
-            "out",
-            "over",
-            "per",
-            "to",
-            "up",
-            "via",
-            "with",
-            "within",
-            "without",
-            "than",
-            "that",
-            "which",
-            "who",
-            "whose",
-            "whom",
-            "because",
-            "if",
-            "then",
-            "when",
-            "whenever",
-            "while",
-            "although",
-            "though",
-            "since",
-            "unless",
-            "until",
-            "whether",
-            "whereas",
-            "before",
-            "after",
-            "once",
-            "where",
-            "why",
-            "how"
-        ]);
-        for (const candidate of established) {
-            for (const token of candidate.normalizedTokens || []) {
-                const key = safeWordKey(token);
-                if (key && !connectorWords.has(key)) safeWords.add(key);
-            }
-        }
-        for (const item of sentenceStartPrepared) {
-            for (const token of item.tokens.slice(1)) {
-                const key = safeWordKey(token);
-                if (key && !inherentlyCapitalizedPronouns.has(key) && !connectorWords.has(key)) safeWords.add(key);
-            }
-        }
-
-        const removedFirstWords = new Set();
-        for (const item of sentenceStartPrepared) {
-            let index = 0;
-            while (index < item.tokens.length) {
-                const key = safeWordKey(item.tokens[index]);
-                if (index === 0 && key === "the") {
-                    removedFirstWords.add(key);
-                    index++;
-                    continue;
-                }
-                if (safeWords.has(key)) break;
-                if (!key) {
-                    index++;
-                    continue;
-                }
-                removedFirstWords.add(key);
-                index++;
-            }
-        }
-        for (const item of sentenceStartPrepared) {
-            const remainingTokens = [...item.tokens];
-            while (remainingTokens.length && removedFirstWords.has(safeWordKey(remainingTokens[0]))) {
-                remainingTokens.shift();
-            }
-            if (remainingTokens.length) addCandidateOccurrence(remainingTokens.join(" "), item.occurrence, true);
-        }
-
-        logAction("candidate-scan:sentence-start-processing", {
-            sentenceStartOccurrences: sentenceStartPrepared.length,
-            safeWords: [...safeWords],
-            removedFirstWords: [...removedFirstWords],
-            resultingCandidates: [...phraseMap.values()].map((candidate) => candidate.phrase)
-        });
-
-        // 7. Establish phrase counts and token counts from the completed
-        // candidate list (including the sentence-start leftovers just added).
-        for (const candidate of phraseMap.values()) {
-            candidate.phraseCount = candidate.sourceOccurrences.length;
-            candidate.occurrences = candidate.phraseCount;
-        }
-        // 8. Apply the rare-token filter only after those completed-list counts.
-        const tokenFrequency = new Map();
+    function countCandidateTokenFrequency(phraseMap) {
+        const frequencies = new Map();
         for (const candidate of phraseMap.values()) {
             for (const occurrence of candidate.sourceOccurrences) {
                 for (const token of candidate.normalizedTokens) {
                     const key = normalizeNameIdentity(token);
-                    if (key) tokenFrequency.set(key, (tokenFrequency.get(key) || 0) + 1);
+                    if (key) frequencies.set(key, (frequencies.get(key) || 0) + 1);
                 }
             }
         }
-        const maximumTokenFrequency = [...tokenFrequency.values()].reduce(
-            (maximum, count) => Math.max(maximum, count),
-            0
-        );
-        const removedTokens = new Set(
-            [...tokenFrequency.entries()]
-                .filter(([, count]) => count === 1 || count <= maximumTokenFrequency * 0.05)
-                .map(([token]) => token)
-        );
-        const filteredPhraseMap = new Map();
-        for (const candidate of phraseMap.values()) {
-            const retainedTokens = candidate.normalizedTokens.filter(
-                (token) => !removedTokens.has(normalizeNameIdentity(token))
+        return frequencies;
+    }
+
+    function addOccurrencesToCandidate(target, occurrences) {
+        for (const occurrence of occurrences || []) {
+            const key = occurrence?.scanKey || getOccurrenceScanKey(occurrence);
+            const alreadyAdded = target.sourceOccurrences.some(
+                (item) => (item?.scanKey || getOccurrenceScanKey(item)) === key
             );
-            if (!retainedTokens.length) continue;
-            const phrase = retainedTokens.join(" ");
-            const identity = normalizeNameIdentity(phrase);
+            if (alreadyAdded) continue;
+            target.sourceOccurrences.push(occurrence);
+        }
+    }
+
+    function applyTokenFrequencyFilter(phraseMap, removedTokens, recordRemoval) {
+        const filteredPhraseMap = new Map();
+
+        // Establish valid destinations before attempting to reassign evidence.
+        for (const candidate of phraseMap.values()) {
+            const containsRemovedToken = candidate.normalizedTokens.some((token) =>
+                removedTokens.has(normalizeNameIdentity(token))
+            );
+            if (containsRemovedToken) continue;
+
+            const identity = normalizeNameIdentity(candidate.phrase);
             if (!filteredPhraseMap.has(identity)) {
                 filteredPhraseMap.set(identity, {
                     ...candidate,
                     identity,
                     identityKey: identity,
-                    phrase,
-                    normalizedTokens: retainedTokens,
-                    sourceOccurrences: [],
-                    nonSentenceStartCount: 0,
-                    sentenceStartCount: 0
+                    sourceOccurrences: []
                 });
             }
             const target = filteredPhraseMap.get(identity);
-            for (const occurrence of candidate.sourceOccurrences) {
-                const key = occurrence?.scanKey || getOccurrenceScanKey(occurrence);
-                if (target.sourceOccurrences.some((item) => (item?.scanKey || getOccurrenceScanKey(item)) === key))
-                    continue;
-                target.sourceOccurrences.push(occurrence);
-                if (occurrence?.atSentenceStart) target.sentenceStartCount++;
-                else target.nonSentenceStartCount++;
-            }
+            addOccurrencesToCandidate(target, candidate.sourceOccurrences);
             target.firstPos = Math.min(target.firstPos ?? Infinity, candidate.firstPos ?? Infinity);
         }
 
-        logAction("candidate-scan:rare-token-filter", {
-            candidatesBefore: phraseMap.size,
-            candidatesAfter: filteredPhraseMap.size,
-            maximumTokenFrequency,
-            removedTokens: [...removedTokens]
-        });
+        // Remove phrases containing rare tokens; reassign only to an exact
+        // destination that independently survived the token filter.
+        for (const candidate of phraseMap.values()) {
+            const retainedTokens = candidate.normalizedTokens.filter(
+                (token) => !removedTokens.has(normalizeNameIdentity(token))
+            );
+            if (retainedTokens.length === candidate.normalizedTokens.length) continue;
 
-        // 9-10. Recalculate phrase/token counts from filtered completed
-        // candidates, merge only after filtering, then sort the merged result.
-        const counted = [...filteredPhraseMap.values()].map((candidate) => {
+            const shortenedPhrase = retainedTokens.join(" ");
+            const targetIdentity = retainedTokens.length ? normalizeNameIdentity(shortenedPhrase) : "";
+            const target = targetIdentity ? filteredPhraseMap.get(targetIdentity) : null;
+            if (!target) {
+                recordRemoval(
+                    candidate.phrase,
+                    candidate.sourceOccurrences.length,
+                    "Contains low-frequency token(s)",
+                    "Token-frequency filter"
+                );
+                continue;
+            }
+            addOccurrencesToCandidate(target, candidate.sourceOccurrences);
+            target.firstPos = Math.min(target.firstPos ?? Infinity, candidate.firstPos ?? Infinity);
+            recordRemoval(
+                candidate.phrase,
+                candidate.sourceOccurrences.length,
+                "Contains low-frequency token(s)",
+                "Token-frequency filter",
+                target.phrase
+            );
+        }
+        return filteredPhraseMap;
+    }
+
+    function applyPhraseFrequencyFilter(phraseMap, recordRemoval) {
+        const phraseCounts = [...phraseMap.values()].map((candidate) => ({
+            candidate,
+            count: candidate.sourceOccurrences.length
+        }));
+        const maximumPhraseFrequency = phraseCounts.reduce((maximum, item) => Math.max(maximum, item.count), 0);
+        const threshold = maximumPhraseFrequency * 0.05;
+        const retained = [];
+
+        for (const item of phraseCounts) {
+            if (item.count === 1 || item.count <= threshold) {
+                recordRemoval(
+                    item.candidate.phrase,
+                    item.count,
+                    "Phrase is below the rarity threshold",
+                    "Phrase-rarity filter"
+                );
+            } else {
+                retained.push(item.candidate);
+            }
+        }
+        return retained;
+    }
+
+    function processCandidates(occurrences) {
+        const removedPhrases = [];
+        const recordRemoval = (...args) => recordRemovedPhrase(removedPhrases, ...args);
+        const phraseMap = new Map();
+
+        // Prepare the occurrence results once; chapter text is not rescanned.
+        const occurrenceSource = deduplicateOccurrences(occurrences, recordRemoval);
+        const knownTokens = buildKnownTokens(occurrenceSource);
+        const hyphenatedNameAliases = buildHyphenatedNameAliases(occurrenceSource, knownTokens);
+        const preparedOccurrences = prepareCandidateOccurrences(occurrenceSource, knownTokens, hyphenatedNameAliases);
+
+        // Every extracted occurrence is a candidate after leading-word filtering.
+        for (const item of preparedOccurrences) {
+            if (item.removedLeadingWords) {
+                recordRemoval(
+                    item.original,
+                    1,
+                    "Leading high-frequency word(s) removed",
+                    "Word filter",
+                    item.phrase || null
+                );
+            }
+            if (!item.phrase) continue;
+            addCandidateOccurrence(phraseMap, item.phrase, item.phrase.split(/\s+/).filter(Boolean), item.occurrence);
+        }
+
+        // Count the completed candidate evidence before applying rarity rules.
+        for (const candidate of phraseMap.values()) {
+            candidate.phraseCount = candidate.sourceOccurrences.length;
+            candidate.occurrences = candidate.phraseCount;
+        }
+
+        const tokenFrequencies = countCandidateTokenFrequency(phraseMap);
+        const maximumTokenFrequency = [...tokenFrequencies.values()].reduce(
+            (maximum, count) => Math.max(maximum, count),
+            0
+        );
+        const removedTokens = new Set(
+            [...tokenFrequencies.entries()]
+                .filter(([, count]) => count === 1 || count <= maximumTokenFrequency * 0.05)
+                .map(([token]) => token)
+        );
+        const tokenFilteredCandidates = applyTokenFrequencyFilter(phraseMap, removedTokens, recordRemoval);
+        const phraseFilteredCandidates = applyPhraseFrequencyFilter(tokenFilteredCandidates, recordRemoval);
+
+        const counted = phraseFilteredCandidates.map((candidate) => {
             const phraseCount = candidate.sourceOccurrences.length;
             return {
                 ...candidate,
@@ -1587,13 +1375,10 @@
                 tokenCountsStr: String(phraseCount)
             };
         });
-        const merged = resolveCandidateBridges(counted);
-        logAction("candidate-scan:final", {
-            beforeMerge: counted.length,
-            afterMerge: merged.length,
-            candidates: merged.map((candidate) => ({ phrase: candidate.phrase, count: candidate.phraseCount }))
-        });
-        return merged.sort(
+
+        state.baseRemovedPhrases = [...(state.extractionRemovedPhrases || []), ...removedPhrases];
+        state.removedPhrases = [...state.baseRemovedPhrases];
+        return counted.sort(
             (a, b) => Number(b.phraseCount || 0) - Number(a.phraseCount || 0) || (a.firstPos ?? 0) - (b.firstPos ?? 0)
         );
     }
@@ -1603,8 +1388,8 @@
     // ---------------------------------------------------------------------
     function generateRegex(phrase, template) {
         const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const boundaryStart = "(?<![a-z])";
-        const boundaryEnd = "(?![a-z])";
+        const boundaryStart = "(?<![a-z-])";
+        const boundaryEnd = "(?![a-z-])";
         const cleanToken = (token) => token.replace(/[’‘]/g, "'").replace(/(?:'s|s')$/i, "");
         const tokenPattern = (token) => {
             const clean = cleanToken(token);
@@ -1849,9 +1634,7 @@
                         ruleId: `${groupIndex}:${ruleIndex}`,
                         siteMatches
                     });
-                } catch (error) {
-                    console.warn("[WNC] Invalid FoxReplace rule:", groupIndex, ruleIndex, error);
-                }
+                } catch (error) {}
             });
         });
         return rules;
@@ -1915,7 +1698,8 @@
             .trim()
             .split(/\s+/)
             .filter(Boolean)
-            .map((token) => token.replace(/[‐‑‒–—]/g, "-").replace(/\.+$/, ""));
+            .map((token) => token.replace(/[‐‑‒–—]/g, "-").replace(/\.+$/, ""))
+            .filter((token) => !/^(?:the|of|&)$/.test(token));
     }
 
     function getDiscoveryCompactToken(token) {
@@ -2004,6 +1788,75 @@
         }
         return output.join(" ");
     }
+    function getAlignedTokenSearchPriority(members, getCount) {
+        const eligibleTokens = (candidate) =>
+            getDiscoveryTokenParts(candidate.phrase)
+                .filter((token) => /^[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token) && !/(?:['’]s|s['’])$/i.test(token))
+                .map((token) => ({ display: token, key: getDiscoveryCompactToken(token) }))
+                .filter((token) => token.key);
+
+        const tokenTotals = new Map();
+        const candidateTokens = members.map((candidate) => {
+            const tokens = eligibleTokens(candidate);
+            const seen = new Set();
+            for (const token of tokens) {
+                if (seen.has(token.key)) continue;
+                seen.add(token.key);
+                tokenTotals.set(token.key, (tokenTotals.get(token.key) || 0) + getCount(candidate));
+            }
+            return { candidate, tokens };
+        });
+
+        if (!tokenTotals.size) {
+            return { anchorKey: "", anchorTotal: 0, tokenOrder: [], memberRank: new Map() };
+        }
+
+        const anchor = [...tokenTotals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+        const anchorKey = anchor[0];
+        const aligned = candidateTokens
+            .map(({ candidate, tokens }) => {
+                const anchorIndex = tokens.findIndex((token) => token.key === anchorKey);
+                return { candidate, tail: anchorIndex < 0 ? [] : tokens.slice(anchorIndex + 1) };
+            })
+            .filter((item) => item.tail.length || item.candidate);
+
+        let farthestSlot = 0;
+        for (const item of aligned) farthestSlot = Math.max(farthestSlot, item.tail.length);
+
+        const slotTotals = new Map();
+        for (let slot = farthestSlot; slot >= 1; slot--) {
+            const totals = new Map();
+            for (const item of aligned) {
+                const token = item.tail[slot - 1];
+                if (!token) continue;
+                totals.set(token.key, (totals.get(token.key) || 0) + getCount(item.candidate));
+            }
+            const ordered = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+            for (const [key, total] of ordered) {
+                if (!slotTotals.has(key)) slotTotals.set(key, { key, total, slot });
+            }
+        }
+
+        const slotOrder = [...slotTotals.values()];
+        const farthestTokens = slotOrder.filter((item) => item.slot === farthestSlot);
+        const nearerTokens = slotOrder.filter((item) => item.slot !== farthestSlot);
+        // Process the farthest-slot continuations first, then return to the
+        // anchor group before working through shorter aligned slots.
+        const tokenOrder = [
+            ...farthestTokens,
+            { key: anchorKey, total: anchor[1], slot: 0, isAnchor: true },
+            ...nearerTokens
+        ];
+        const tokenRank = new Map(tokenOrder.map((item, index) => [item.key, index]));
+        const memberRank = new Map();
+        for (const item of aligned) {
+            const ranks = item.tail.map((token) => tokenRank.get(token.key)).filter(Number.isFinite);
+            memberRank.set(item.candidate, ranks.length ? Math.min(...ranks) : tokenRank.get(anchorKey));
+        }
+
+        return { anchorKey, anchorTotal: anchor[1], tokenOrder, memberRank };
+    }
+
     function getDiscoveryCandidates(originalCandidates, forceNormalize = false) {
         if (!Array.isArray(originalCandidates) || !originalCandidates.length) return [];
 
@@ -2062,6 +1915,16 @@
 
         for (const members of exactGroups.values()) {
             const representative = [...members].sort(sortByFrequency)[0];
+            for (const member of members) {
+                if (member === representative) continue;
+                state.removedPhrases.push({
+                    phrase: member.phrase,
+                    count: getCount(member),
+                    reason: "Merged into normalized equivalent",
+                    stage: "Normalization",
+                    reassignedTo: representative.phrase
+                });
+            }
             const normalizedTokens = representative.discoveryTokens;
             const displayPhrase = canonicalizeDiscoveryPhrase(
                 representative.phrase,
@@ -2094,16 +1957,64 @@
                 normalizedTokens: displayPhrase.split(/\s+/).filter(Boolean),
                 discoveryTokens: normalizedTokens,
                 sourceOccurrences,
-                nonSentenceStartCount: sourceOccurrences.length
-                    ? sourceOccurrences.filter((item) => !item?.atSentenceStart).length
-                    : members.reduce((sum, member) => sum + Number(member.nonSentenceStartCount || 0), 0),
-                sentenceStartCount: sourceOccurrences.length
-                    ? sourceOccurrences.filter((item) => !!item?.atSentenceStart).length
-                    : members.reduce((sum, member) => sum + Number(member.sentenceStartCount || 0), 0),
                 phraseCount: count,
                 occurrences: count,
                 _discoveryMembers: members
             });
+        }
+
+        // Full token coverage is a multiset check: every token occurrence in
+        // the shorter phrase must be accounted for by the stronger phrase.
+        // Order and adjacency are not required, but duplicate tokens cannot be
+        // covered by a single occurrence of that token.
+        const hasFullTokenCoverage = (containerTokens, requiredTokens) => {
+            const available = new Map();
+            for (const token of containerTokens || []) {
+                available.set(token, (available.get(token) || 0) + 1);
+            }
+            for (const token of requiredTokens || []) {
+                const count = available.get(token) || 0;
+                if (!count) return false;
+                if (count === 1) available.delete(token);
+                else available.set(token, count - 1);
+            }
+            return (requiredTokens || []).length > 0;
+        };
+
+        // Consume lower-count standalone/shorter candidates only when every one
+        // of their name tokens is represented by a stronger phrase.
+        const consumed = new Set();
+        for (let shortIndex = 0; shortIndex < normalizedGroups.length; shortIndex++) {
+            const shorter = normalizedGroups[shortIndex];
+            const shortTokens = getDiscoveryTokenParts(shorter.phrase)
+                .filter((token) => /^[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token))
+                .map(getDiscoveryCompactToken)
+                .filter(Boolean);
+            if (!shortTokens.length) continue;
+            for (let longIndex = 0; longIndex < normalizedGroups.length; longIndex++) {
+                if (shortIndex === longIndex) continue;
+                const longer = normalizedGroups[longIndex];
+                if (getCount(longer) <= getCount(shorter)) continue;
+                const longTokens = getDiscoveryTokenParts(longer.phrase)
+                    .filter((token) => /^[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token))
+                    .map(getDiscoveryCompactToken)
+                    .filter(Boolean);
+                if (hasFullTokenCoverage(longTokens, shortTokens)) {
+                    consumed.add(shortIndex);
+                    state.removedPhrases.push({
+                        phrase: shorter.phrase,
+                        count: getCount(shorter),
+                        reason: "Merged into a higher-count phrase with 100% token coverage",
+                        stage: "Phrase consumption",
+                        reassignedTo: longer.phrase
+                    });
+                    break;
+                }
+            }
+        }
+        if (consumed.size) {
+            const retainedGroups = normalizedGroups.filter((_, index) => !consumed.has(index));
+            normalizedGroups.splice(0, normalizedGroups.length, ...retainedGroups);
         }
 
         const sortDiscoveryByFrequency = sortByFrequency;
@@ -2127,7 +2038,10 @@
             if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
         };
         const tokenLists = normalizedGroups.map((candidate) =>
-            (candidate.discoveryTokens || []).map(getDiscoveryCompactToken).filter(Boolean)
+            getDiscoveryTokenParts(candidate.phrase)
+                .filter((token) => /^[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token) && !/(?:['’]s|s['’])$/i.test(token))
+                .map(getDiscoveryCompactToken)
+                .filter(Boolean)
         );
 
         for (let left = 0; left < normalizedGroups.length; left++) {
@@ -2140,11 +2054,32 @@
                 if (!rightTokens.length) continue;
                 const rightRightToken = rightTokens[rightTokens.length - 1];
 
-                const sameRightToken = leftRightToken === rightRightToken;
-                const leftRightMatchesRightInterior = rightTokens.slice(0, -1).includes(leftRightToken);
-                const rightRightMatchesLeftInterior = leftTokens.slice(0, -1).includes(rightRightToken);
+                // Group only when one phrase's right edge joins the other's
+                // left edge. A shared surname/rightmost token alone is not enough.
+                const leftJoinsRight = leftRightToken === rightTokens[0];
+                const rightJoinsLeft = rightRightToken === leftTokens[0];
 
-                if (sameRightToken || leftRightMatchesRightInterior || rightRightMatchesLeftInterior) {
+                // A stronger, more specific phrase containing all tokens of one
+                // candidate claims that relationship and blocks a weaker cross-group.
+                const isClaimedByStrongerPhrase = normalizedGroups.some((third, thirdIndex) => {
+                    if (thirdIndex === left || thirdIndex === right) return false;
+                    if (
+                        getCount(third) <= Math.min(getCount(normalizedGroups[left]), getCount(normalizedGroups[right]))
+                    )
+                        return false;
+                    const thirdTokens = getDiscoveryTokenParts(third.phrase)
+                        .filter((token) => /^[A-ZÀ-ÖØ-ÞĀ-Ž]/.test(token))
+                        .map(getDiscoveryCompactToken)
+                        .filter(Boolean);
+                    const containsLeft = hasFullTokenCoverage(thirdTokens, leftTokens);
+                    const containsRight = hasFullTokenCoverage(thirdTokens, rightTokens);
+                    return (
+                        (containsLeft && getCount(third) > getCount(normalizedGroups[right])) ||
+                        (containsRight && getCount(third) > getCount(normalizedGroups[left]))
+                    );
+                });
+
+                if (!isClaimedByStrongerPhrase && (leftJoinsRight || rightJoinsLeft)) {
                     union(left, right);
                 }
             }
@@ -2155,31 +2090,6 @@
             const root = findRoot(index);
             if (!families.has(root)) families.set(root, []);
             families.get(root).push(candidate);
-        });
-
-        const getFamilyTotalForLog = (members) => {
-            const keys = new Set();
-            for (const member of members) {
-                for (const occurrence of member.sourceOccurrences || []) {
-                    if (!occurrence) continue;
-                    const hasSourceIdentity =
-                        (occurrence.sourceSegments || []).length > 0 ||
-                        (occurrence.sourceNodes || []).length > 0 ||
-                        !!occurrence.sourceNode;
-                    keys.add(occurrence.scanKey || (hasSourceIdentity ? getOccurrenceScanKey(occurrence) : occurrence));
-                }
-            }
-            return keys.size || members.reduce((sum, member) => sum + getCount(member), 0);
-        };
-
-        logAction("discovery:right-token-groups", {
-            candidateCount: normalizedGroups.length,
-            groupCount: families.size,
-            sortOrder: "maximum candidate count, group total, group, candidate count descending",
-            groups: [...families.values()].map((members) => ({
-                groupTotal: getFamilyTotalForLog(members),
-                candidates: members.map((candidate) => ({ phrase: candidate.phrase, count: getCount(candidate) }))
-            }))
         });
 
         // The maximum-count candidate establishes the group's initial priority.
@@ -2203,16 +2113,23 @@
         };
         const orderedFamilies = [...families.values()]
             .map((members) => {
-                const sortedMembers = members.sort(sortDiscoveryByFrequency);
+                const searchPriority = getAlignedTokenSearchPriority(members, getCount);
+                const sortedMembers = [...members].sort(
+                    (a, b) =>
+                        (searchPriority.memberRank.get(a) ?? Number.MAX_SAFE_INTEGER) -
+                            (searchPriority.memberRank.get(b) ?? Number.MAX_SAFE_INTEGER) ||
+                        sortDiscoveryByFrequency(a, b)
+                );
                 return {
                     members: sortedMembers,
-                    maxCount: Math.max(...sortedMembers.map(getCount)),
+                    anchorTotal: searchPriority.anchorTotal,
+                    tokenOrder: searchPriority.tokenOrder,
                     totalCount: getFamilyTotal(sortedMembers)
                 };
             })
             .sort(
                 (left, right) =>
-                    right.maxCount - left.maxCount ||
+                    right.anchorTotal - left.anchorTotal ||
                     right.totalCount - left.totalCount ||
                     sortDiscoveryByFrequency(left.members[0], right.members[0])
             )
@@ -2345,7 +2262,6 @@
                                 area.select();
                                 document.execCommand("copy");
                             } catch (error) {
-                                console.warn("[WNC] Candidate copy failed:", error);
                             } finally {
                                 area.remove();
                             }
@@ -2449,35 +2365,83 @@
 
         // Discovery retains all candidates after token-frequency filtering.
         const renderableCandidates = state.currentCandidates;
+        state.removedPhrases = [...(state.baseRemovedPhrases || [])];
         const candidates = getDiscoveryCandidates(renderableCandidates);
 
         const directCount = candidates.filter((candidate) =>
             (candidate._foxReplaceMatches || []).some((match) => match.relation === "direct")
         ).length;
 
-        state.scanDiagnostics.candidates = renderableCandidates.length;
-        state.scanDiagnostics.directMatches = directCount;
-
         const status = document.getElementById("fr-scan-status");
-
-        if (status) {
-            const d = state.scanDiagnostics;
-
-            status.textContent = `${d.candidates} candidates · ${directCount} direct`;
-            status.title = `Visible text runs: ${d.textRuns}; characters: ${d.textCharacters}; new capitalized occurrences this scan: ${d.newOccurrences}; accumulated occurrences: ${d.totalOccurrences}. Sentence-start phrases support established candidates or bridge them; Discovery additionally groups unresolved right-token relationships. ${d.lastError || ""}`;
-        }
+        if (status) status.textContent = `${renderableCandidates.length} candidates · ${directCount} direct`;
 
         renderCandidateTableBody(
             primaryBody,
             candidates,
             "No direct FoxReplace matches found. Check the scan status and FoxReplace JSON import."
         );
+        renderRemovedPhraseTable();
     }
+
+    function renderRemovedPhraseTable() {
+        const tbody = document.getElementById("fr-removed-rows");
+        if (!tbody) return;
+        tbody.replaceChildren();
+
+        // One row per phrase. Show the stage and reason together in one
+        // concise explanation column.
+        const grouped = new Map();
+        for (const entry of state.removedPhrases || []) {
+            if (!entry || !String(entry.phrase || "").trim()) continue;
+            const phrase = String(entry.phrase).trim();
+            const key = normalizeNameIdentity(phrase);
+            if (!grouped.has(key)) {
+                grouped.set(key, {
+                    phrase,
+                    count: Number(entry.count || 0),
+                    explanations: [],
+                    destinations: []
+                });
+            }
+            const item = grouped.get(key);
+            item.count = Math.max(item.count, Number(entry.count || 0));
+            const reason = String(entry.reason || "").trim();
+            const stage = String(entry.stage || "").trim();
+            const explanation = [stage, reason].filter(Boolean).join(": ");
+            const destination = String(entry.reassignedTo || "").trim();
+            if (explanation && !item.explanations.includes(explanation)) item.explanations.push(explanation);
+            if (destination && !item.destinations.includes(destination)) item.destinations.push(destination);
+        }
+
+        if (!grouped.size) {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.colSpan = 3;
+            cell.textContent = "No phrases removed";
+            cell.style.cssText = "text-align:center;color:#888;padding:10px;";
+            row.appendChild(cell);
+            tbody.appendChild(row);
+            return;
+        }
+
+        for (const item of grouped.values()) {
+            const row = document.createElement("tr");
+            const values = [
+                `${item.phrase} (${item.count})`,
+                item.explanations.join("; ") || "—",
+                item.destinations.join("; ") || "—"
+            ];
+            for (const value of values) {
+                const cell = document.createElement("td");
+                cell.textContent = String(value ?? "—");
+                row.appendChild(cell);
+            }
+            tbody.appendChild(row);
+        }
+    }
+
     function renderAccumulatedScan() {
-        state.currentCandidates = processCandidates(
-            state.accumulatedCandidateOccurrences,
-            state.accumulatedOccurrences
-        );
+        state.currentCandidates = processCandidates(state.accumulatedOccurrences);
         state.pageMatchedFoxReplaceRules = getPageMatchedFoxReplaceRules();
         for (const candidate of state.currentCandidates) {
             candidate._foxReplaceMatches = getCandidateFoxReplaceMatches(candidate);
@@ -2505,6 +2469,71 @@
         return [occurrence.phrase, ...(occurrence.sourceNodes || []).map(getNodeId)].join("|");
     }
 
+    function buildCurrentTextNodeSnapshots(extractedRuns) {
+        const snapshots = new Map();
+        for (const run of extractedRuns || []) {
+            for (const segment of run.segments || []) {
+                snapshots.set(segment.node, segment.textSnapshot);
+            }
+        }
+        return snapshots;
+    }
+
+    function isOccurrenceFromCurrentText(occurrence, currentNodeSnapshots) {
+        const segments = occurrence.sourceSegments || [];
+        if (segments.length) {
+            return segments.every(
+                (segment) =>
+                    currentNodeSnapshots.has(segment.sourceNode) &&
+                    currentNodeSnapshots.get(segment.sourceNode) === segment.textSnapshot
+            );
+        }
+        const nodes = occurrence.sourceNodes || (occurrence.sourceNode ? [occurrence.sourceNode] : []);
+        return nodes.length > 0 && nodes.every((node) => currentNodeSnapshots.has(node));
+    }
+
+    function pruneStaleOccurrences(occurrences, currentNodeSnapshots) {
+        return (occurrences || []).filter((occurrence) =>
+            isOccurrenceFromCurrentText(occurrence, currentNodeSnapshots)
+        );
+    }
+
+    function indexOccurrencesByScanKey(occurrences) {
+        const indexed = new Map();
+        for (const occurrence of occurrences || []) {
+            const key = occurrence.scanKey || getOccurrenceScanKey(occurrence);
+            occurrence.scanKey = key;
+            if (!indexed.has(key)) indexed.set(key, occurrence);
+        }
+        return indexed;
+    }
+
+    // One chapter-text scan: collect all accepted occurrences.
+    function scanOccurrencesFromRuns(runs, existingByKey, firstPosition) {
+        const newOccurrences = [];
+        let textCharacters = 0;
+        let position = firstPosition;
+
+        for (const run of runs || []) {
+            const runText = String(run.text || "");
+            textCharacters += runText.length;
+            const runNodes = run.segments.map((segment) => segment.node);
+            for (const occurrence of extractRunOccurrences(run)) {
+                occurrence.sourceNodes = runNodes;
+                const scanKey = getOccurrenceScanKey(occurrence);
+                const existing = existingByKey.get(scanKey);
+                if (existing) {
+                    continue;
+                }
+                occurrence.scanKey = scanKey;
+                existingByKey.set(scanKey, occurrence);
+                occurrence.position = position++;
+                newOccurrences.push(occurrence);
+            }
+        }
+        return { newOccurrences, textCharacters };
+    }
+
     function runScan() {
         if (state.isScanning) return;
         state.isScanning = true;
@@ -2512,95 +2541,31 @@
         if (status) status.textContent = "Scanning…";
 
         try {
+            state.extractionRemovedPhrases = [];
             const extracted = extractVisibleText(document.body);
-            // The scan represents the current visible document. Drop records
-            // whose original source text nodes disappeared, became excluded,
-            // or changed since the previous scan; otherwise dynamic page updates
-            // leave stale occurrences behind and inflate counts.
-            const currentNodeSnapshots = new Map();
-            for (const run of extracted.segments || []) {
-                for (const segment of run.segments || []) {
-                    currentNodeSnapshots.set(segment.node, segment.textSnapshot);
-                }
-            }
-            state.accumulatedOccurrences = state.accumulatedOccurrences.filter((occurrence) => {
-                const segments = occurrence.sourceSegments || [];
-                if (segments.length) {
-                    return segments.every(
-                        (segment) =>
-                            currentNodeSnapshots.has(segment.sourceNode) &&
-                            currentNodeSnapshots.get(segment.sourceNode) === segment.textSnapshot
-                    );
-                }
-                const nodes = occurrence.sourceNodes || (occurrence.sourceNode ? [occurrence.sourceNode] : []);
-                return nodes.length > 0 && nodes.every((node) => currentNodeSnapshots.has(node));
-            });
+            const runs = extracted.segments || [];
 
-            const existingByKey = new Map();
-            for (const occurrence of state.accumulatedOccurrences) {
-                const key = occurrence.scanKey || getOccurrenceScanKey(occurrence);
-                occurrence.scanKey = key;
-                if (!existingByKey.has(key)) existingByKey.set(key, occurrence);
-            }
+            // Discard records whose source text disappeared, became excluded,
+            // or changed since the previous scan.
+            const currentNodeSnapshots = buildCurrentTextNodeSnapshots(runs);
+            state.accumulatedOccurrences = pruneStaleOccurrences(state.accumulatedOccurrences, currentNodeSnapshots);
+            const existingByKey = indexOccurrencesByScanKey(state.accumulatedOccurrences);
             state.accumulatedOccurrences = [...existingByKey.values()];
-            let position = state.accumulatedOccurrences.reduce(
-                (max, occurrence) => Math.max(max, (occurrence.position ?? -1) + 1),
+
+            const firstPosition = state.accumulatedOccurrences.reduce(
+                (maximum, occurrence) => Math.max(maximum, (occurrence.position ?? -1) + 1),
                 0
             );
-            const newOccurrences = [];
-            const candidateScanOccurrences = [];
-            let textCharacters = 0;
 
-            for (const run of extracted.segments || []) {
-                const runText = String(run.text || "");
-                textCharacters += runText.length;
-                const runNodes = run.segments.map((segment) => segment.node);
-
-                // Run the candidate scan first, then the complete occurrence scan.
-                const candidates = extractRunCandidateOccurrences(run);
-                for (const candidate of candidates) {
-                    candidate.sourceNodes = runNodes;
-                    candidate.scanKey = getOccurrenceScanKey(candidate);
-                    candidate.position = candidateScanOccurrences.length;
-                    candidateScanOccurrences.push(candidate);
-                }
-
-                const occurrences = extractRunOccurrences(run);
-                for (const occurrence of occurrences) {
-                    occurrence.sourceNodes = runNodes;
-                    const scanKey = getOccurrenceScanKey(occurrence);
-                    const existing = existingByKey.get(scanKey);
-                    if (existing) {
-                        // Refresh sentence-start classification if surrounding text changed
-                        // while the same source-node range remained stable.
-                        existing.atSentenceStart = occurrence.atSentenceStart;
-                        continue;
-                    }
-                    occurrence.scanKey = scanKey;
-                    existingByKey.set(scanKey, occurrence);
-                    occurrence.position = position++;
-                    newOccurrences.push(occurrence);
-                }
-            }
+            const { newOccurrences, textCharacters } = scanOccurrencesFromRuns(runs, existingByKey, firstPosition);
 
             state.accumulatedOccurrences.push(...newOccurrences);
-            state.accumulatedCandidateOccurrences = candidateScanOccurrences;
-            state.scanDiagnostics = {
-                ...state.scanDiagnostics,
-                textRuns: (extracted.segments || []).length,
-                textCharacters,
-                newOccurrences: newOccurrences.length,
-                totalOccurrences: state.accumulatedOccurrences.length,
-                lastError: null
-            };
             renderAccumulatedScan();
             if (status && !textCharacters) status.textContent = "No visible chapter text found";
         } catch (error) {
-            state.scanDiagnostics.lastError = error?.message || String(error);
-            console.error("[WNC] Scan failed:", error);
             if (status) {
                 status.textContent = "Scan failed";
-                status.title = state.scanDiagnostics.lastError;
+                status.title = error?.message || "The scan failed.";
             }
         } finally {
             state.isScanning = false;
@@ -2694,7 +2659,6 @@
             max-width: 220px;
             overflow: hidden;
             text-overflow: ellipsis;
-            cursor: help;
         }
 
         #${PANEL_ID} button,
@@ -2753,7 +2717,7 @@
         }
 
         #${PANEL_ID} .fr-results-panel > .fr-tablewrap {
-            flex: 1 1 auto;
+            flex: 0 0 auto;
         }
 
         #${PANEL_ID} .fr-tables {
@@ -2767,13 +2731,12 @@
         }
 
         #${PANEL_ID} .fr-tablewrap {
-            flex: 1 1 50%;
+            flex: 0 0 auto;
             min-width: 0;
             min-height: 0;
             width: 100%;
-            overflow: auto;
+            overflow: visible;
             background: #1c1e22;
-            scrollbar-gutter: stable;
         }
 
         #${PANEL_ID} .fr-table-heading {
@@ -2792,6 +2755,21 @@
             border-collapse: collapse;
             border-spacing: 0;
             font: 12px/1.15 Arial, sans-serif;
+        }
+
+        #${PANEL_ID} .fr-results-panel {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: auto;
+            scrollbar-gutter: stable;
+        }
+
+        #${PANEL_ID} #fr-removed-wrap {
+            flex: 0 0 auto;
+            max-height: none;
+            overflow: visible;
+            border-top: 2px solid #45484e;
         }
 
         #${PANEL_ID} th,
@@ -2904,7 +2882,7 @@
                 ).join("")}
             </select>
             <button id="fr-scan" title="Scan the page">🔍</button>
-            <span id="fr-scan-status" title="Scan diagnostics">0 candidates</span>
+            <span id="fr-scan-status" title="Scan status">0 candidates</span>
             <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
@@ -2921,6 +2899,7 @@
             <button id="fr-regex-preview-copy" title="Copy generated regular expression">📋</button>
         </div>
 
+
         <div class="fr-tables" id="fr-tables">
             <div class="fr-results-panel">
                 <div class="fr-tablewrap" id="fr-primary-wrap">
@@ -2928,6 +2907,13 @@
                     <table id="fr-table">
                         <thead><tr><th>Ct</th><th>Name</th><th>R</th><th class="fr-group-col">Group</th><th>Replace</th><th>With</th><th>Ty</th><th>Cs</th><th>St</th></tr></thead>
                         <tbody id="fr-rows"></tbody>
+                    </table>
+                </div>
+                <div class="fr-tablewrap" id="fr-removed-wrap">
+                    <div class="fr-table-heading">Removed Phrases</div>
+                    <table id="fr-removed-table">
+                        <thead><tr><th>Phrase (Count)</th><th>Why Removed</th><th>Reassigned To</th></tr></thead>
+                        <tbody id="fr-removed-rows"></tbody>
                     </table>
                 </div>
             </div>
@@ -3014,21 +3000,14 @@
 
         panel.querySelector("#fr-empty").addEventListener("click", () => {
             state.accumulatedOccurrences = [];
-            state.accumulatedCandidateOccurrences = [];
             state.currentCandidates = [];
             state.expandedCandidateIdentities.clear();
 
-            state.scanDiagnostics = {
-                textRuns: 0,
-                textCharacters: 0,
-                newOccurrences: 0,
-                totalOccurrences: 0,
-                candidates: 0,
-                directMatches: 0,
-                lastError: null
-            };
-
+            state.removedPhrases = [];
+            state.baseRemovedPhrases = [];
+            state.extractionRemovedPhrases = [];
             renderRows();
+            renderRemovedPhraseTable();
         });
 
         const closePanel = () => {
@@ -3089,255 +3068,12 @@
         GM_registerMenuCommand("Toggle Webnovel Cleaner Panel", () => {
             const existing = document.getElementById(PANEL_ID);
             if (existing) {
-                logAction("menu:panel-closed");
                 saveSettings();
                 existing.remove();
             } else {
-                logAction("menu:panel-opened");
                 createPanel();
             }
         });
-    }
-
-    // ---------------------------------------------------------------------
-    // Action logging and diagnostic viewer
-    // ---------------------------------------------------------------------
-    const ACTION_LOG_LIMIT = 3000;
-    const actionLog = [];
-
-    function logAction(action, details = {}) {
-        const entry = {
-            time: new Date().toISOString(),
-            action: String(action || "Action"),
-            details: details && typeof details === "object" ? details : { value: String(details) }
-        };
-        actionLog.push(entry);
-        if (actionLog.length > ACTION_LOG_LIMIT) actionLog.splice(0, actionLog.length - ACTION_LOG_LIMIT);
-        return entry;
-    }
-
-    function summarizeLogValue(value) {
-        if (value == null) return value;
-        if (Array.isArray(value)) return { type: "array", length: value.length };
-        if (value instanceof Map || value instanceof Set) return { type: value.constructor.name, size: value.size };
-        if (typeof value === "string") return value.length > 160 ? `${value.slice(0, 157)}...` : value;
-        if (typeof value === "object") return { type: value.constructor?.name || "object" };
-        return value;
-    }
-
-    function instrumentActionFunction(name) {
-        const originals = {
-            saveSettings,
-            importFoxReplaceJSON,
-            extractVisibleText,
-            resolveCandidateBridges,
-            processCandidates,
-            generateRegex,
-            updateCandidateEdit,
-            getPageMatchedFoxReplaceRules,
-            getDiscoveryCandidates,
-            renderRows,
-            renderAccumulatedScan,
-            runScan,
-            createPanel
-        };
-        const original = originals[name];
-        if (typeof original !== "function" || original.__wncLogged) return;
-        const wrapped = function (...args) {
-            const started = performance.now();
-            logAction(`${name}:started`, { args: args.slice(0, 3).map(summarizeLogValue) });
-            try {
-                const result = original.apply(this, args);
-                if (result && typeof result.then === "function") {
-                    return result.then(
-                        (value) => {
-                            logAction(`${name}:completed`, {
-                                durationMs: Math.round(performance.now() - started),
-                                result: summarizeLogValue(value)
-                            });
-                            return value;
-                        },
-                        (error) => {
-                            logAction(`${name}:failed`, { message: error?.message || String(error) });
-                            throw error;
-                        }
-                    );
-                }
-                logAction(`${name}:completed`, {
-                    durationMs: Math.round(performance.now() - started),
-                    result: summarizeLogValue(result)
-                });
-                return result;
-            } catch (error) {
-                logAction(`${name}:failed`, { message: error?.message || String(error) });
-                throw error;
-            }
-        };
-        wrapped.__wncLogged = true;
-        // Reassign the local function binding through the enclosing function's binding.
-        switch (name) {
-            case "saveSettings":
-                saveSettings = wrapped;
-                break;
-            case "importFoxReplaceJSON":
-                importFoxReplaceJSON = wrapped;
-                break;
-            case "extractVisibleText":
-                extractVisibleText = wrapped;
-                break;
-            case "resolveCandidateBridges":
-                resolveCandidateBridges = wrapped;
-                break;
-            case "processCandidates":
-                processCandidates = wrapped;
-                break;
-            case "generateRegex":
-                generateRegex = wrapped;
-                break;
-            case "updateCandidateEdit":
-                updateCandidateEdit = wrapped;
-                break;
-            case "getPageMatchedFoxReplaceRules":
-                getPageMatchedFoxReplaceRules = wrapped;
-                break;
-            case "getDiscoveryCandidates":
-                getDiscoveryCandidates = wrapped;
-                break;
-            case "renderRows":
-                renderRows = wrapped;
-                break;
-            case "renderAccumulatedScan":
-                renderAccumulatedScan = wrapped;
-                break;
-            case "runScan":
-                runScan = wrapped;
-                break;
-            case "createPanel":
-                createPanel = wrapped;
-                break;
-        }
-    }
-
-    [
-        "saveSettings",
-        "importFoxReplaceJSON",
-        "extractVisibleText",
-        "resolveCandidateBridges",
-        "processCandidates",
-        "generateRegex",
-        "updateCandidateEdit",
-        "getPageMatchedFoxReplaceRules",
-        "getDiscoveryCandidates",
-        "renderRows",
-        "renderAccumulatedScan",
-        "runScan",
-        "createPanel"
-    ].forEach(instrumentActionFunction);
-
-    function openActionLog() {
-        logAction("action-log:opened", { entries: actionLog.length });
-        const existing = document.getElementById("wnc-action-log");
-        if (existing) existing.remove();
-
-        const overlay = document.createElement("div");
-        overlay.id = "wnc-action-log";
-        overlay.style.cssText =
-            "position:fixed;inset:4vh 4vw;z-index:2147483647;background:#111827;color:#f9fafb;border:1px solid #64748b;border-radius:8px;box-shadow:0 8px 40px #0009;display:flex;flex-direction:column;font:13px/1.45 monospace;";
-        const header = document.createElement("div");
-        header.style.cssText =
-            "display:flex;align-items:center;gap:8px;padding:10px;border-bottom:1px solid #475569;flex-wrap:wrap;";
-        const title = document.createElement("strong");
-        title.textContent = "Webnovel Cleaner — Action Log";
-        title.style.marginRight = "auto";
-        const count = document.createElement("span");
-        const makeButton = (label, handler) => {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = label;
-            button.style.cssText = "padding:5px 9px;cursor:pointer;";
-            button.addEventListener("click", handler);
-            return button;
-        };
-        const output = document.createElement("pre");
-        output.style.cssText =
-            "margin:0;padding:12px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;flex:1;";
-        const refresh = () => {
-            count.textContent = `${actionLog.length} / ${ACTION_LOG_LIMIT} entries`;
-            output.textContent = actionLog
-                .map(
-                    (entry) =>
-                        `${entry.time}  ${entry.action}${Object.keys(entry.details || {}).length ? `  ${JSON.stringify(entry.details)}` : ""}`
-                )
-                .join("\n");
-            output.scrollTop = output.scrollHeight;
-        };
-        header.append(
-            title,
-            count,
-            makeButton("Refresh", refresh),
-            makeButton("Export log", () => {
-                logAction("action-log:exported", { entries: actionLog.length });
-                const content = actionLog
-                    .map((entry) => `${entry.time}  ${entry.action}  ${JSON.stringify(entry.details || {})}`)
-                    .join("\n");
-                const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = `WNC-action-log-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
-                link.click();
-                URL.revokeObjectURL(url);
-                refresh();
-            }),
-            makeButton("Clear", () => {
-                actionLog.length = 0;
-                logAction("action-log:cleared");
-                refresh();
-            }),
-            makeButton("Close", () => overlay.remove())
-        );
-        overlay.append(header, output);
-        document.body.appendChild(overlay);
-        refresh();
-    }
-
-    logAction("script:initialized", { version: "1.1.17" });
-    document.addEventListener(
-        "click",
-        (event) => {
-            const panel = event.target?.closest?.(`#${PANEL_ID}`);
-            if (!panel || event.target?.closest?.("#wnc-action-log")) return;
-            const control = event.target.closest("button,select,input,[role='button']");
-            if (!control) return;
-            logAction("ui:click", {
-                control:
-                    control.id ||
-                    control.getAttribute("aria-label") ||
-                    control.title ||
-                    control.textContent?.trim().slice(0, 80) ||
-                    control.tagName,
-                value: control.matches("input,select") ? control.value : undefined
-            });
-        },
-        true
-    );
-    document.addEventListener(
-        "change",
-        (event) => {
-            if (!event.target?.closest?.(`#${PANEL_ID}`)) return;
-            logAction("ui:change", { control: event.target.id || event.target.tagName, value: event.target.value });
-        },
-        true
-    );
-    window.addEventListener("error", (event) => {
-        logAction("window:error", { message: event.message, filename: event.filename, line: event.lineno });
-    });
-    window.addEventListener("unhandledrejection", (event) => {
-        logAction("promise:unhandled-rejection", { message: event.reason?.message || String(event.reason) });
-    });
-
-    if (typeof GM_registerMenuCommand === "function") {
-        GM_registerMenuCommand("View Webnovel Cleaner Action Log", openActionLog);
     }
 
     // Keep the panel closed on page load; the menu command opens it on demand.
