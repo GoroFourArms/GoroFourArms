@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.3.1
+// @version      1.3.2
 // @description  Proper-noun occurrence scanning, leading word filtering, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -14,6 +14,7 @@
     const STORE_KEY = "frScanner.settings";
     const MODERN_STORE_KEY = "CPS_settings_v1";
     const FOXREPLACE_STORE_KEY = "WNC_FOXREPLACE_DB_V1";
+    const WORD_FILTER_STORE_KEY = "WNC_WORD_FILTER_V1";
     const PANEL_ID = "fr-scanner-panel";
     const STYLE_ID = "fr-scanner-style";
     const EXCLUDED_TAGS = new Set([
@@ -146,6 +147,7 @@
         "No",
         "Not",
         "Now",
+        "Of",
         "Oh",
         "On",
         "Once",
@@ -158,6 +160,7 @@
         "Still",
         "Thank",
         "That",
+        "The",
         "Then",
         "There",
         "Therefore",
@@ -181,6 +184,70 @@
         "Yes",
         "You"
     ]);
+
+    // Load user-added filter words. Defaults remain in the script; additions persist separately.
+    const savedWordFilter = readStoredValue(WORD_FILTER_STORE_KEY);
+    if (Array.isArray(savedWordFilter)) {
+        for (const word of savedWordFilter) {
+            const value = String(word || "").trim();
+            if (value) WORD_FILTER.add(value);
+        }
+    }
+
+    function saveWordFilter() {
+        const words = [...WORD_FILTER].sort((a, b) => a.localeCompare(b));
+        const serialized = JSON.stringify(words);
+
+        if (typeof GM_setValue === "function") {
+            try {
+                Promise.resolve(GM_setValue(WORD_FILTER_STORE_KEY, serialized)).catch(() => {});
+                return;
+            } catch {}
+        }
+
+        try {
+            localStorage.setItem(WORD_FILTER_STORE_KEY, serialized);
+        } catch {}
+    }
+
+    function addWordsToWordFilter() {
+        const editor = document.getElementById("fr-candidate-editor");
+        if (!editor) return;
+
+        // If the editor was showing a selected candidate, restore its original
+        // text so typing filter words does not accidentally change that candidate.
+        const snapshot = state.wordFilterEditorSnapshot;
+        if (snapshot && snapshot.identity === state.selectedCandidateIdentity) {
+            updateCandidateEdit(snapshot.identity, snapshot.value);
+        }
+
+        const words = editor.value.trim().split(/\\s+/).filter(Boolean);
+        if (!words.length) {
+            alert("Enter one or more words in the box first.");
+            return;
+        }
+
+        let added = 0;
+        for (const word of words) {
+            if (!WORD_FILTER.has(word)) {
+                WORD_FILTER.add(word);
+                added++;
+            }
+        }
+
+        if (added) saveWordFilter();
+
+        editor.value = "";
+        state.selectedCandidateIdentity = null;
+        state.wordFilterEditorSnapshot = null;
+        updateRegexPreview();
+
+        const status = document.getElementById("fr-scan-status");
+        if (status)
+            status.textContent = added
+                ? `${added} word${added === 1 ? "" : "s"} added to Word Filter`
+                : "Word Filter already contains those words";
+    }
 
     function filterLeadingWords(tokens) {
         let first = 0;
@@ -2874,7 +2941,7 @@
                 placeholder="Select or edit a candidate"
                 title="Select or edit a candidate"
             />
-            <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
+            <button id="fr-add-word-filter" type="button" title="Add the words in the box to Word Filter">Add to Word Filter</button>\n            <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
             <select id="fr-template" title="Template">
                 ${TEMPLATES.map(
                     (t) =>
@@ -2927,6 +2994,13 @@
         }
 
         const editor = panel.querySelector("#fr-candidate-editor");
+
+        editor.addEventListener("focus", () => {
+            state.wordFilterEditorSnapshot = {
+                identity: state.selectedCandidateIdentity,
+                value: editor.value
+            };
+        });
 
         editor.addEventListener("input", () => {
             if (state.selectedCandidateIdentity) {
@@ -2996,6 +3070,7 @@
         });
 
         panel.querySelector("#fr-scan").addEventListener("click", runScan);
+        panel.querySelector("#fr-add-word-filter").addEventListener("click", addWordsToWordFilter);
         panel.querySelector("#fr-import-json").addEventListener("click", importFoxReplaceJSON);
 
         panel.querySelector("#fr-empty").addEventListener("click", () => {
