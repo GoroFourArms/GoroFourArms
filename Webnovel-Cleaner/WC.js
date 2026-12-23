@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.3.3
+// @version      1.3.6
 // @description  Proper-noun occurrence scanning, leading word filtering, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -263,7 +263,7 @@
         "Until",
         "Upon",
         "Very",
-        "Yet",
+        "Yet"
     ]);
 
     const savedWordFilter = readStoredValue(WORD_FILTER_STORE_KEY);
@@ -369,7 +369,8 @@
         selectedCandidateIdentity: null,
         removedPhrases: [],
         baseRemovedPhrases: [],
-        extractionRemovedPhrases: []
+        extractionRemovedPhrases: [],
+        removedPhraseFilter: ""
     };
     const scannedNodeIds = new WeakMap();
     let nextScannedNodeId = 1;
@@ -1128,8 +1129,7 @@
                 if (Array.isArray(parts)) {
                     maxSpan = Math.max(maxSpan, parts.length);
                 }
-            } catch {
-            }
+            } catch {}
         }
 
         const result = [];
@@ -1198,21 +1198,19 @@
     }
 
     function getCandidateTokens(phrase) {
-        return (
-            String(phrase || "")
-                .normalize("NFKC")
-                .trim()
-                .split(/\s+/)
-                .filter(Boolean)
-                .filter((token) => !/^(?:the|of|&)$/.test(token))
-                .map((token) =>
-                    token
-                        .toLocaleLowerCase()
-                        .replace(/[‐‑‒–—]/g, "-")
-                        .replace(/\.+$/, "")
-                        .replace(/-/g, "")
-                )
-        );
+        return String(phrase || "")
+            .normalize("NFKC")
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .filter((token) => !/^(?:the|of|&)$/.test(token))
+            .map((token) =>
+                token
+                    .toLocaleLowerCase()
+                    .replace(/[‐‑‒–—]/g, "-")
+                    .replace(/\.+$/, "")
+                    .replace(/-/g, "")
+            );
     }
 
     function containsTokenSequence(container, sequence) {
@@ -2240,6 +2238,31 @@
         return output;
     }
 
+    async function copyTextToClipboard(text) {
+        const value = String(text ?? "");
+        if (!value) return;
+
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(value);
+                return;
+            }
+        } catch {}
+
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+
+        try {
+            area.select();
+            document.execCommand("copy");
+        } finally {
+            area.remove();
+        }
+    }
+
     function renderCandidateTableBody(tbody, candidates, emptyMessage) {
         if (!tbody) return;
 
@@ -2309,32 +2332,14 @@
                             event.stopPropagation();
 
                             state.selectedCandidateIdentity = candidate.identityKey;
+                            state.removedPhraseFilter = state.removedPhraseFilter === name ? "" : name;
                             const editor = document.getElementById("fr-candidate-editor");
                             if (editor) {
                                 editor.value = name;
                                 updateRegexPreview();
                             }
-
-                            try {
-                                if (navigator.clipboard?.writeText) {
-                                    await navigator.clipboard.writeText(name);
-                                    return;
-                                }
-                            } catch {}
-
-                            const area = document.createElement("textarea");
-                            area.value = name;
-                            area.style.position = "fixed";
-                            area.style.opacity = "0";
-                            document.body.appendChild(area);
-
-                            try {
-                                area.select();
-                                document.execCommand("copy");
-                            } catch (error) {
-                            } finally {
-                                area.remove();
-                            }
+                            renderRemovedPhraseTable();
+                            await copyTextToClipboard(name);
                         },
                         "border:0;background:transparent;color:#8ab4f8;padding:2px 0;text-align:left;max-width:300px;width:100%;white-space:normal;overflow-wrap:anywhere;"
                     );
@@ -2393,12 +2398,25 @@
                 const siteWarning = match.siteMatches ? "" : " Site restriction does not match this page.";
 
                 inputCell.textContent = rule.input;
-                inputCell.title = `${relationText}.${siteWarning}`;
+                inputCell.title = rule.input;
+                inputCell.style.cursor = "copy";
+                inputCell.setAttribute("role", "button");
+                inputCell.tabIndex = 0;
+                inputCell.addEventListener("click", () => copyTextToClipboard(rule.input));
+                inputCell.addEventListener("keydown", (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        copyTextToClipboard(rule.input);
+                    }
+                });
                 if (!match.siteMatches) inputCell.style.color = "#f44336";
 
                 row.appendChild(inputCell);
 
-                addCell(row, rule.output, rule.output, "fr-rule-text");
+                const outputCell = addCell(row, rule.output, rule.output, "fr-rule-text fr-copy-cell");
+                outputCell.style.cursor = "copy";
+                outputCell.title = rule.output;
+                outputCell.addEventListener("click", () => copyTextToClipboard(rule.output));
                 addCell(row, type);
                 addCell(row, rule.caseSensitive ? "Y" : "N");
 
@@ -2456,24 +2474,40 @@
         const tbody = document.getElementById("fr-removed-rows");
         if (!tbody) return;
         tbody.replaceChildren();
+        const heading = document.querySelector(`#${PANEL_ID} #fr-removed-wrap .fr-table-heading`);
+        if (heading) {
+            heading.textContent = state.removedPhraseFilter
+                ? `Removed Phrases · ${state.removedPhraseFilter} (click name again to clear)`
+                : "Removed Phrases";
+        }
 
         const grouped = new Map();
+        const filter = normalizeNameIdentity(state.removedPhraseFilter || "");
         for (const entry of state.removedPhrases || []) {
             if (!entry || !String(entry.phrase || "").trim()) continue;
             const phrase = String(entry.phrase).trim();
+            const destination = String(entry.reassignedTo || "").trim();
+            if (
+                filter &&
+                !normalizeNameIdentity(phrase).includes(filter) &&
+                !normalizeNameIdentity(destination).includes(filter)
+            )
+                continue;
             const stage = String(entry.stage || "Other").trim() || "Other";
             const key = `${normalizeNameIdentity(phrase)}\\u001f${stage.toLocaleLowerCase()}`;
             if (!grouped.has(key)) {
                 grouped.set(key, {
-                    phrase, stage, count: Number(entry.count || 0),
-                    explanations: [], destinations: []
+                    phrase,
+                    stage,
+                    count: Number(entry.count || 0),
+                    explanations: [],
+                    destinations: []
                 });
             }
             const item = grouped.get(key);
             item.count = Math.max(item.count, Number(entry.count || 0));
             const reason = String(entry.reason || "").trim();
             if (reason && !item.explanations.includes(reason)) item.explanations.push(reason);
-            const destination = String(entry.reassignedTo || "").trim();
             if (destination && !item.destinations.includes(destination)) item.destinations.push(destination);
         }
 
@@ -2489,27 +2523,32 @@
         }
 
         const stageOrder = [
-            "Connector", "Word filter", "Token-frequency filter",
-            "Phrase-rarity filter", "Occurrence deduplication",
-            "Normalization", "Phrase consumption"
+            "Connector",
+            "Word filter",
+            "Token-frequency filter",
+            "Phrase-rarity filter",
+            "Occurrence deduplication",
+            "Normalization",
+            "Phrase consumption"
         ];
         const stageRank = (stage) => {
             const index = stageOrder.findIndex((value) => value.toLowerCase() === stage.toLowerCase());
             return index === -1 ? stageOrder.length : index;
         };
         const abbreviations = {
-            "Connector": "CN",
+            Connector: "CN",
             "Word filter": "WF",
             "Token-frequency filter": "TF",
             "Phrase-rarity filter": "PF",
             "Occurrence deduplication": "OD",
-            "Normalization": "NM",
+            Normalization: "NM",
             "Phrase consumption": "PC"
         };
-        const sortedItems = [...grouped.values()].sort((a, b) =>
-            stageRank(a.stage) - stageRank(b.stage) ||
-            a.stage.localeCompare(b.stage) ||
-            a.phrase.localeCompare(b.phrase, undefined, { sensitivity: "base" })
+        const sortedItems = [...grouped.values()].sort(
+            (a, b) =>
+                stageRank(a.stage) - stageRank(b.stage) ||
+                a.stage.localeCompare(b.stage) ||
+                a.phrase.localeCompare(b.phrase, undefined, { sensitivity: "base" })
         );
 
         for (const item of sortedItems) {
@@ -2649,10 +2688,12 @@
             const existingByKey = indexOccurrencesByScanKey(state.accumulatedOccurrences);
             state.accumulatedOccurrences = [...existingByKey.values()];
 
-            const firstPosition = state.accumulatedOccurrences.reduce(
-                (maximum, occurrence) => Math.max(maximum, (occurrence.position ?? -1) + 1),
+            const minimumPosition = state.accumulatedOccurrences.reduce(
+                (minimum, occurrence) => Math.min(minimum, occurrence.position ?? 0),
                 0
             );
+            const scanTextLength = runs.reduce((total, run) => total + String(run.text || "").length, 0);
+            const firstPosition = minimumPosition - scanTextLength - 1;
 
             const { newOccurrences, textCharacters } = scanOccurrencesFromRuns(runs, existingByKey, firstPosition);
 
@@ -2749,15 +2790,6 @@
             font: 12px/1.2 Arial, sans-serif;
         }
 
-        #${PANEL_ID} #fr-scan-status {
-            color: #aeb7c5;
-            font: 10px/1 Arial, sans-serif;
-            white-space: nowrap;
-            max-width: 220px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
         #${PANEL_ID} button,
         #${PANEL_ID} select {
             padding: 2px 6px;
@@ -2800,7 +2832,7 @@
         #${PANEL_ID}.fr-minimized #fr-template,
         #${PANEL_ID}.fr-minimized #fr-scan,
         #${PANEL_ID}.fr-minimized #fr-empty,
-        #${PANEL_ID}.fr-minimized #fr-scan-status,
+
         #${PANEL_ID}.fr-minimized #fr-tables {
             display: none;
         }
@@ -2983,16 +3015,16 @@
                 placeholder="Select or edit a candidate"
                 title="Select or edit a candidate"
             />
-            <button id="fr-add-word-filter" type="button" title="Add the words in the box to Word Filter">Add to Word Filter</button>\n            <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
+            <button id="fr-add-word-filter" type="button" title="Add the words in the box to Word Filter">Add</button>\n            <button id="fr-import-json" type="button" title="Import FoxReplace JSON (replaces previous FoxReplace rules)">JSON</button>
             <select id="fr-template" title="Template">
                 ${TEMPLATES.map(
                     (t) =>
                         `<option value="${t}" ${t === state.settings.template ? "selected" : ""}>${{ Other: "Ot", Korean: "Kr", K2: "K2", Japanese: "Jp", "Japanese 2": "J2" }[t] || t.slice(0, 2)}</option>`
                 ).join("")}
             </select>
-            <button id="fr-scan" title="Scan the page">🔍</button>
-            <span id="fr-scan-status" title="Direct FoxReplace matches">0 direct</span>
-            <button id="fr-empty" title="Clear accumulated scan data">🗑</button>
+            <button id="fr-scan" title="Scan again and add new results above existing results">🔍</button>
+
+            <button id="fr-empty" title="Clear results and scan the page again">🗑</button>
             <button id="fr-minimize" title="Minimize panel">−</button>
             <button id="fr-close" title="Close Panel">×</button>
         </div>
@@ -3122,8 +3154,9 @@
             state.removedPhrases = [];
             state.baseRemovedPhrases = [];
             state.extractionRemovedPhrases = [];
+            state.removedPhraseFilter = "";
             renderRows();
-            renderRemovedPhraseTable();
+            runScan();
         });
 
         const closePanel = () => {
@@ -3190,5 +3223,4 @@
             }
         });
     }
-
 })();
