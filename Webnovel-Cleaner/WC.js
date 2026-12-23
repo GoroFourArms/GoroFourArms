@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webnovel Cleaner
 // @namespace    CPS
-// @version      1.3.4
+// @version      1.3.3
 // @description  Proper-noun occurrence scanning, leading word filtering, and FoxReplace rule matching.
 // @match        *://*/*
 // @grant        GM_getValue
@@ -263,7 +263,7 @@
         "Until",
         "Upon",
         "Very",
-        "Yet"
+        "Yet",
     ]);
 
     const savedWordFilter = readStoredValue(WORD_FILTER_STORE_KEY);
@@ -320,6 +320,7 @@
         editor.value = "";
         state.selectedCandidateIdentity = null;
         state.wordFilterEditorSnapshot = null;
+        renderAccumulatedScan();
         updateRegexPreview();
 
         const status = document.getElementById("fr-scan-status");
@@ -332,12 +333,12 @@
     function filterLeadingWords(tokens) {
         let first = 0;
 
-        while (first < tokens.length && WORD_FILTER.has(tokens[first])) {
-            first++;
-        }
-
-        while (first < tokens.length && isConnectorToken(tokens[first])) {
-            first++;
+        while (first < tokens.length) {
+            if (WORD_FILTER.has(tokens[first]) || isConnectorToken(tokens[first])) {
+                first++;
+            } else {
+                break;
+            }
         }
 
         return tokens.slice(first);
@@ -1127,7 +1128,8 @@
                 if (Array.isArray(parts)) {
                     maxSpan = Math.max(maxSpan, parts.length);
                 }
-            } catch {}
+            } catch {
+            }
         }
 
         const result = [];
@@ -1196,19 +1198,21 @@
     }
 
     function getCandidateTokens(phrase) {
-        return String(phrase || "")
-            .normalize("NFKC")
-            .trim()
-            .split(/\s+/)
-            .filter(Boolean)
-            .filter((token) => !/^(?:the|of|&)$/.test(token))
-            .map((token) =>
-                token
-                    .toLocaleLowerCase()
-                    .replace(/[‐‑‒–—]/g, "-")
-                    .replace(/\.+$/, "")
-                    .replace(/-/g, "")
-            );
+        return (
+            String(phrase || "")
+                .normalize("NFKC")
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                .filter((token) => !/^(?:the|of|&)$/.test(token))
+                .map((token) =>
+                    token
+                        .toLocaleLowerCase()
+                        .replace(/[‐‑‒–—]/g, "-")
+                        .replace(/\.+$/, "")
+                        .replace(/-/g, "")
+                )
+        );
     }
 
     function containsTokenSequence(container, sequence) {
@@ -2461,11 +2465,8 @@
             const key = `${normalizeNameIdentity(phrase)}\\u001f${stage.toLocaleLowerCase()}`;
             if (!grouped.has(key)) {
                 grouped.set(key, {
-                    phrase,
-                    stage,
-                    count: Number(entry.count || 0),
-                    explanations: [],
-                    destinations: []
+                    phrase, stage, count: Number(entry.count || 0),
+                    explanations: [], destinations: []
                 });
             }
             const item = grouped.get(key);
@@ -2488,32 +2489,27 @@
         }
 
         const stageOrder = [
-            "Connector",
-            "Word filter",
-            "Token-frequency filter",
-            "Phrase-rarity filter",
-            "Occurrence deduplication",
-            "Normalization",
-            "Phrase consumption"
+            "Connector", "Word filter", "Token-frequency filter",
+            "Phrase-rarity filter", "Occurrence deduplication",
+            "Normalization", "Phrase consumption"
         ];
         const stageRank = (stage) => {
             const index = stageOrder.findIndex((value) => value.toLowerCase() === stage.toLowerCase());
             return index === -1 ? stageOrder.length : index;
         };
         const abbreviations = {
-            Connector: "CN",
+            "Connector": "CN",
             "Word filter": "WF",
             "Token-frequency filter": "TF",
             "Phrase-rarity filter": "PF",
             "Occurrence deduplication": "OD",
-            Normalization: "NM",
+            "Normalization": "NM",
             "Phrase consumption": "PC"
         };
-        const sortedItems = [...grouped.values()].sort(
-            (a, b) =>
-                stageRank(a.stage) - stageRank(b.stage) ||
-                a.stage.localeCompare(b.stage) ||
-                a.phrase.localeCompare(b.phrase, undefined, { sensitivity: "base" })
+        const sortedItems = [...grouped.values()].sort((a, b) =>
+            stageRank(a.stage) - stageRank(b.stage) ||
+            a.stage.localeCompare(b.stage) ||
+            a.phrase.localeCompare(b.phrase, undefined, { sensitivity: "base" })
         );
 
         for (const item of sortedItems) {
@@ -3194,4 +3190,5 @@
             }
         });
     }
+
 })();
